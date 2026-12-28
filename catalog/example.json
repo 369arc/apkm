@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "name": "apkpm example catalog",
+  "apps": [
+    {
+      "id": "shizuku",
+      "name": "Shizuku",
+      "package": "moe.shizuku.privileged.api",
+      "repo": "RikkaApps/Shizuku",
+      "asset": ["shizuku-*-release.apk"],
+      "exclude": [],
+      "channel": "stable",
+      "version_regex": "^[vV]?(\\d+(?:\\.\\d+)+)",
+      "cert_sha256": "268b5590e868fb08bae7e0ac413564cd1ff88f5ccff74af9dbd0dc918e30db30",
+      "splits": false,
+      "enabled": true
+    },
+    {
+      "id": "aurora",
+      "name": "Aurora Store",
+      "package": "com.aurora.store",
+      "repo": "AuroraOSS/AuroraStore",
+      "source": "gitlab",
+      "asset": ["AuroraStore-[0-9]*.apk"],
+      "exclude": ["AuroraStore-hw-*", "AuroraStore-preload-*"],
+      "channel": "stable",
+      "version_regex": "^[vV]?(\\d+(?:\\.\\d+)+)",
+      "cert_sha256": "4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f",
+      "splits": false,
+      "enabled": true
+    }
+  ]
+}

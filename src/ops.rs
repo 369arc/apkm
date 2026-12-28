@@ -1,0 +1,2448 @@
+//! Command implementations.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+
+use crate::apk::{self, DownloadedAsset};
+use crate::backend::{self, InstallParams, PmResult, ResolvedBackend};
+use crate::catalog::{self, CatalogSet, ResolvedApp};
+use crate::config::RepoCfg;
+use crate::context::Ctx;
+use crate::device::{self, InstalledPkg};
+use crate::github;
+use crate::gitlab;
+use crate::http;
+use crate::model::{Available, AvailableApp, Release};
+use crate::policy;
+use crate::signing;
+use crate::state;
+use crate::ui::{Cell, Style, Ui};
+use crate::util::{format_size, iso8601, make_temp_dir, now_unix};
+use crate::version::{cmp_numeric, parse_numeric_version};
+
+pub const EMPTY_CATALOG_HINT: &str =
+    "No apps in catalog. Built-in catalog is empty; add your own: apkpm repo add <name> <file|https-url>";
+
+fn brief(s: &str, max: usize) -> String {
+    let one: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    let t = one.trim();
+    if t.chars().count() <= max {
+        t.to_string()
+    } else {
+        let cut: String = t.chars().take(max.saturating_sub(1)).collect();
+        format!("{}…", cut)
+    }
+}
+
+/// Temporarily move the UI out of the context so backend calls can receive
+/// `&Ctx` (for env/config) and `&mut Ui` (for spinner updates) separately.
+fn take_ui(ctx: &mut Ctx) -> Ui {
+    std::mem::replace(&mut ctx.ui, Ui::sink())
+}
+
+fn resolve_catalog(ctx: &mut Ctx) -> Result<CatalogSet> {
+    let set = catalog::resolve(&ctx.config, &ctx.env.repos_cache_dir())?;
+    for w in &set.warnings {
+        ctx.ui.warn(w);
+    }
+    Ok(set)
+}
+
+// ======================================================================
+// update
+// ======================================================================
+
+fn build_available_entry(
+    app: &catalog::App,
+    origin: &str,
+    release: &Release,
+    fetched_at: i64,
+) -> (AvailableApp, Option<String>) {
+    let version = app.release_version(&release.tag_name, release.name.as_deref());
+    let mut entry = AvailableApp {
+        id: app.id.clone(),
+        package: app.package.clone(),
+        repo: app.repo.clone(),
+        origin: origin.to_string(),
+        tag: release.tag_name.clone(),
+        release_name: release.name.clone(),
+        published_at: release.published_at.clone(),
+        html_url: release.html_url.clone(),
+        version,
+        assets: release.assets.clone(),
+        selected: Vec::new(),
+        fetched_at,
+        error: None,
+    };
+    match catalog::select_assets(app, &release.assets) {
+        Ok(sel) => {
+            entry.selected = sel;
+            (entry, None)
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            entry.error = Some(msg.clone());
+            (entry, Some(msg))
+        }
+    }
+}
+
+pub fn cmd_update(ctx: &mut Ctx) -> Result<u8> {
+    let set = resolve_catalog(ctx)?;
+    let targets: Vec<&ResolvedApp> = set.enabled().collect();
+    let total = targets.len();
+    if total == 0 {
+        if set.apps.is_empty() {
+            ctx.ui.data(EMPTY_CATALOG_HINT);
+        }
+        ctx.ui.summary("Updated: 0, not modified: 0, failed: 0");
+        ctx.log("update summary: updated 0, not modified 0, failed 0");
+        return Ok(0);
+    }
+    let mut av = state::load_available(ctx)?.unwrap_or_default();
+    let old = av.clone();
+    let labels: Vec<String> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("[{}/{}] {}", i + 1, total, r.app.repo))
+        .collect();
+    let max_len = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+
+    ctx.ui.step("Refreshing catalog data...");
+
+    let mut updated = 0usize;
+    let mut not_modified = 0usize;
+    let mut failed = 0usize;
+    let mut failures: Vec<(String, String, String)> = Vec::new(); // repo, app id, reason
+
+    for (i, r) in targets.iter().enumerate() {
+        let app = &r.app;
+        let label = &labels[i];
+        let dots = max_len - label.chars().count() + 3;
+        let cache_key = catalog::release_cache_key(app);
+        let cached = match state::load_release_cache(ctx, &cache_key) {
+            Ok(c) => c,
+            Err(e) => {
+                ctx.log(&format!(
+                    "warning: ignoring release cache for {}: {:#}",
+                    cache_key, e
+                ));
+                None
+            }
+        };
+        let fetched = match app.source {
+            catalog::Source::Github => github::fetch_release(ctx, app, cached.as_ref()),
+            catalog::Source::Gitlab => gitlab::fetch_release(ctx, app, cached.as_ref()),
+        };
+        match fetched {
+            Ok(outcome) => {
+                if !outcome.not_modified() {
+                    if let Err(e) = state::save_release_cache(ctx, outcome.cache()) {
+                        ctx.log(&format!(
+                            "warning: cannot save release cache for {}: {:#}",
+                            app.repo, e
+                        ));
+                    }
+                }
+                let release = outcome.release();
+                let (mut entry, sel_err) =
+                    build_available_entry(app, &r.origin, release, now_unix());
+                if let Some(err) = sel_err {
+                    failed += 1;
+                    let msg = format!("asset selection failed: {}", err);
+                    entry.error = Some(msg.clone());
+                    ctx.log(&format!(
+                        "update: {} ({}): FAILED: {}",
+                        app.repo, app.id, msg
+                    ));
+                    ctx.ui.update_line(
+                        label,
+                        dots,
+                        &format!("FAILED ({})", brief(&msg, 90)),
+                        true,
+                        false,
+                    );
+                    failures.push((app.repo.clone(), app.id.clone(), msg));
+                } else if outcome.not_modified() {
+                    not_modified += 1;
+                    ctx.ui.update_line(
+                        label,
+                        dots,
+                        &format!("{} (not modified)", release.tag_name),
+                        false,
+                        true,
+                    );
+                } else {
+                    updated += 1;
+                    ctx.log(&format!(
+                        "update: {} ({}): {}",
+                        app.repo, app.id, release.tag_name
+                    ));
+                    ctx.ui
+                        .update_line(label, dots, &release.tag_name, false, false);
+                }
+                av.apps.insert(app.id.clone(), entry);
+            }
+            Err(e) => {
+                failed += 1;
+                let reason = ctx.redact(&format!("{:#}", e));
+                let mut entry = old
+                    .apps
+                    .get(&app.id)
+                    .cloned()
+                    .unwrap_or_else(|| AvailableApp {
+                        id: app.id.clone(),
+                        package: app.package.clone(),
+                        repo: app.repo.clone(),
+                        origin: r.origin.clone(),
+                        tag: String::new(),
+                        release_name: None,
+                        published_at: None,
+                        html_url: None,
+                        version: None,
+                        assets: Vec::new(),
+                        selected: Vec::new(),
+                        fetched_at: 0,
+                        error: None,
+                    });
+                entry.error = Some(reason.clone());
+                entry.fetched_at = now_unix();
+                av.apps.insert(app.id.clone(), entry);
+                ctx.log(&format!(
+                    "update: {} ({}): FAILED: {}",
+                    app.repo, app.id, reason
+                ));
+                ctx.ui.update_line(
+                    label,
+                    dots,
+                    &format!("FAILED ({})", brief(&reason, 90)),
+                    true,
+                    false,
+                );
+                failures.push((app.repo.clone(), app.id.clone(), reason));
+            }
+        }
+    }
+
+    av.updated_at = now_unix();
+    state::save_available(ctx, &av)?;
+
+    ctx.ui.summary(&format!(
+        "Updated: {}, not modified: {}, failed: {}",
+        updated, not_modified, failed
+    ));
+    if !failures.is_empty() {
+        ctx.ui.summary("Failed:");
+        for (repo, id, reason) in &failures {
+            ctx.ui.fail(&format!("{} ({}): {}", repo, id, reason));
+        }
+    }
+    ctx.log(&format!(
+        "update summary: updated {}, not modified {}, failed {}",
+        updated, not_modified, failed
+    ));
+    Ok(if failed > 0 { 1 } else { 0 })
+}
+
+// ======================================================================
+// check / list / info
+// ======================================================================
+
+#[derive(Clone, Debug)]
+pub struct InstalledStatus {
+    pub version_code: i64,
+    pub version_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppStatus {
+    Upgrade,
+    Current,
+    Unknown,
+    NotInstalled,
+    Error,
+}
+
+impl AppStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AppStatus::Upgrade => "upgrade",
+            AppStatus::Current => "current",
+            AppStatus::Unknown => "unknown",
+            AppStatus::NotInstalled => "not-installed",
+            AppStatus::Error => "error",
+        }
+    }
+    pub fn style(&self) -> Style {
+        match self {
+            AppStatus::Upgrade => Style::Cyan,
+            AppStatus::Current => Style::Green,
+            AppStatus::Unknown => Style::Yellow,
+            AppStatus::NotInstalled => Style::Dim,
+            AppStatus::Error => Style::Red,
+        }
+    }
+}
+
+pub fn compute_status(
+    entry: Option<&AvailableApp>,
+    installed: Option<&InstalledStatus>,
+) -> AppStatus {
+    if let Some(e) = entry {
+        if e.error.is_some() {
+            return AppStatus::Error;
+        }
+    }
+    let Some(inst) = installed else {
+        return AppStatus::NotInstalled;
+    };
+    let Some(e) = entry else {
+        return AppStatus::Unknown;
+    };
+    let Some(rel) = e.version.as_deref().and_then(parse_numeric_version) else {
+        return AppStatus::Unknown;
+    };
+    let Some(inst_v) = inst.version_name.as_deref().and_then(parse_numeric_version) else {
+        return AppStatus::Unknown;
+    };
+    if cmp_numeric(&rel, &inst_v) == std::cmp::Ordering::Greater {
+        AppStatus::Upgrade
+    } else {
+        AppStatus::Current
+    }
+}
+
+fn gather_installed(
+    ctx: &mut Ctx,
+    set: &CatalogSet,
+    packages: &BTreeMap<String, InstalledPkg>,
+) -> BTreeMap<String, InstalledStatus> {
+    let mut map = BTreeMap::new();
+    for r in &set.apps {
+        if let Some(p) = packages.get(&r.app.package) {
+            let st = match device::installed_version(ctx, &r.app.package) {
+                Ok((vc, vn)) => InstalledStatus {
+                    version_code: vc,
+                    version_name: vn,
+                },
+                Err(e) => {
+                    ctx.log(&format!(
+                        "warning: cannot read installed version of {}: {:#}",
+                        r.app.package, e
+                    ));
+                    InstalledStatus {
+                        version_code: p.version_code.unwrap_or(0),
+                        version_name: None,
+                    }
+                }
+            };
+            map.insert(r.app.package.clone(), st);
+        }
+    }
+    map
+}
+
+fn status_table(
+    ctx: &mut Ctx,
+    set: &CatalogSet,
+    av: Option<&Available>,
+    installed: &BTreeMap<String, InstalledStatus>,
+) -> Vec<AppStatus> {
+    let headers = ["APP", "PACKAGE", "INSTALLED", "AVAILABLE", "STATUS"];
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+    let mut statuses = Vec::new();
+    for r in &set.apps {
+        let entry = av.and_then(|a| a.apps.get(&r.app.id));
+        let inst = installed.get(&r.app.package);
+        let status = compute_status(entry, inst);
+        statuses.push(status);
+        let installed_cell = inst
+            .map(|i| i.version_code.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let avail_cell = entry
+            .map(|e| {
+                if e.tag.is_empty() {
+                    "-".to_string()
+                } else {
+                    e.tag.clone()
+                }
+            })
+            .unwrap_or_else(|| "-".to_string());
+        rows.push(vec![
+            Cell::new(r.app.id.as_str()),
+            Cell::new(r.app.package.as_str()),
+            Cell::new(installed_cell),
+            Cell::new(avail_cell),
+            Cell::styled(status.as_str(), status.style()),
+        ]);
+    }
+    ctx.ui.data_table(&headers, &rows);
+    statuses
+}
+
+pub fn cmd_check(ctx: &mut Ctx) -> Result<u8> {
+    let set = resolve_catalog(ctx)?;
+    if set.apps.is_empty() {
+        ctx.ui.data(EMPTY_CATALOG_HINT);
+        return Ok(0);
+    }
+    let av = state::load_available_required(ctx)?;
+    let packages = device::list_packages(ctx)?;
+    let installed = gather_installed(ctx, &set, &packages);
+    let statuses = status_table(ctx, &set, Some(&av), &installed);
+    if statuses.iter().all(|s| *s == AppStatus::Current) {
+        ctx.ui
+            .data("All match by versionName; versionCode is verified after download.");
+    }
+    Ok(0)
+}
+
+pub fn cmd_list(ctx: &mut Ctx) -> Result<u8> {
+    let set = resolve_catalog(ctx)?;
+    if set.apps.is_empty() {
+        ctx.ui.data(EMPTY_CATALOG_HINT);
+        return Ok(0);
+    }
+    let av = state::load_available(ctx)?;
+    let packages = device::list_packages(ctx)?;
+    let installed = gather_installed(ctx, &set, &packages);
+    let statuses = status_table(ctx, &set, av.as_ref(), &installed);
+    if statuses.iter().all(|s| *s == AppStatus::Current) {
+        ctx.ui
+            .data("All match by versionName; versionCode is verified after download.");
+    }
+    Ok(0)
+}
+
+pub fn cmd_info(ctx: &mut Ctx, app_arg: &str) -> Result<u8> {
+    let set = resolve_catalog(ctx)?;
+    let r = set
+        .find(app_arg)
+        .ok_or_else(|| anyhow!("unknown app '{}' (not found in catalog)", app_arg))?;
+    let app = &r.app;
+    let st = state::load_state(ctx)?;
+    let av = state::load_available(ctx)?;
+    let entry = av.as_ref().and_then(|a| a.apps.get(&app.id));
+    let packages = device::list_packages(ctx)?;
+    let is_installed = packages.contains_key(&app.package);
+
+    let mut installed_status: Option<InstalledStatus> = None;
+    let mut installed_cert: Option<String> = None;
+    let mut installed_err: Option<String> = None;
+    if is_installed {
+        match device::installed_version(ctx, &app.package) {
+            Ok((vc, vn)) => {
+                installed_status = Some(InstalledStatus {
+                    version_code: vc,
+                    version_name: vn,
+                });
+            }
+            Err(e) => {
+                installed_err = Some(ctx.redact(&format!("{:#}", e)));
+                installed_status = Some(InstalledStatus {
+                    version_code: packages[&app.package].version_code.unwrap_or(0),
+                    version_name: None,
+                });
+            }
+        }
+        installed_cert = device::installed_cert(ctx, &app.package).ok();
+    }
+    let status = compute_status(entry, installed_status.as_ref());
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("App:            {} ({})", app.id, app.name));
+    lines.push(format!("Repo:           {}", app.repo));
+    lines.push(format!(
+        "Source:         {} ({})",
+        r.origin,
+        app.source.as_str()
+    ));
+    lines.push(format!("Package:        {}", app.package));
+    lines.push(format!(
+        "Enabled:        {}",
+        if app.enabled { "yes" } else { "no" }
+    ));
+    if let Some(inst) = &installed_status {
+        lines.push(format!(
+            "Installed:      {} (versionCode {})",
+            inst.version_name.as_deref().unwrap_or("unknown"),
+            inst.version_code
+        ));
+        lines.push(format!(
+            "Installed cert: {}",
+            installed_cert.as_deref().unwrap_or("-")
+        ));
+        if let Some(e) = &installed_err {
+            lines.push(format!("Installed note: {}", e));
+        }
+    } else {
+        lines.push("Installed:      not installed".to_string());
+    }
+    match entry {
+        Some(e) if !e.tag.is_empty() => {
+            lines.push(format!("Available:      {}", e.tag));
+            lines.push(format!(
+                "Version:        {}",
+                e.version.as_deref().unwrap_or("unknown")
+            ));
+            lines.push(format!(
+                "Published:      {}",
+                e.published_at.as_deref().unwrap_or("-")
+            ));
+            lines.push(format!(
+                "Release URL:    {}",
+                e.html_url.as_deref().unwrap_or("-")
+            ));
+            if let Some(n) = &e.release_name {
+                lines.push(format!("Release name:   {}", n));
+            }
+            if let Some(err) = &e.error {
+                lines.push(format!("Update error:   {}", err));
+            }
+            lines.push("Assets:".to_string());
+            for a in &e.assets {
+                let sel = if e.selected.iter().any(|s| s.name == a.name) {
+                    " [selected]"
+                } else {
+                    ""
+                };
+                let size_s = a
+                    .size
+                    .map(format_size)
+                    .unwrap_or_else(|| "unknown size".to_string());
+                lines.push(format!(
+                    "  - {} ({}, digest: {}){}",
+                    a.name,
+                    size_s,
+                    a.digest.as_deref().unwrap_or("none"),
+                    sel
+                ));
+            }
+            if !e.selected.is_empty() {
+                lines.push(format!(
+                    "Selected:       {}",
+                    e.selected
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+        Some(e) if e.error.is_some() => {
+            lines.push("Available:      unavailable (update failed)".to_string());
+            lines.push(format!(
+                "Update error:   {}",
+                e.error.as_deref().unwrap_or("")
+            ));
+        }
+        _ => {
+            lines.push("Available:      no cached release data (run apkpm update)".to_string());
+        }
+    }
+    let cp = app.normalized_cert();
+    let sp = st
+        .installed
+        .get(&app.package)
+        .map(|r| r.cert_sha256.as_str())
+        .and_then(policy::normalize_pin);
+    let pin = match (cp, sp) {
+        (Some(c), Some(s)) if c == s => format!("{} (catalog+state)", c),
+        (Some(c), Some(s)) => format!("CONFLICT: catalog={} state={}", c, s),
+        (Some(c), None) => format!("{} (catalog)", c),
+        (None, Some(s)) => format!("{} (state)", s),
+        (None, None) => "none (TOFU on first install)".to_string(),
+    };
+    lines.push(format!("Pin:            {}", pin));
+    let backups = state::list_backups(ctx, &app.package)?;
+    if backups.is_empty() {
+        lines.push("Backups:        none".to_string());
+    } else {
+        lines.push("Backups:".to_string());
+        for b in &backups {
+            lines.push(format!(
+                "  - {} (created {}, files: {})",
+                b.version_code,
+                iso8601(b.meta.created_at),
+                b.meta.files.join(", ")
+            ));
+        }
+    }
+    lines.push(format!("Status:         {}", status.as_str()));
+    for l in lines {
+        ctx.ui.data(&l);
+    }
+    Ok(0)
+}
+
+// ======================================================================
+// upgrade / install transaction
+// ======================================================================
+
+#[derive(Clone, Debug)]
+enum TargetSpec {
+    AllEnabled,
+    Names(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionKind {
+    Install,
+    Upgrade,
+    Downgrade,
+    Reinstall,
+    Verify,
+}
+
+impl ActionKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            ActionKind::Install => "install",
+            ActionKind::Upgrade => "upgrade",
+            ActionKind::Downgrade => "downgrade",
+            ActionKind::Reinstall => "reinstall",
+            ActionKind::Verify => "verify",
+        }
+    }
+}
+
+struct PlanItem {
+    app: ResolvedApp,
+    installed: Option<InstalledStatus>,
+    available: Option<AvailableApp>,
+    action: Option<ActionKind>,
+    skip_reason: Option<String>,
+    error: Option<String>,
+}
+
+struct Plan {
+    items: Vec<PlanItem>,
+    unknown_errors: Vec<(String, String)>,
+}
+
+fn build_plan(
+    set: &CatalogSet,
+    av: Option<&Available>,
+    installed_cat: &BTreeMap<String, InstalledStatus>,
+    spec: &TargetSpec,
+    install_cmd: bool,
+    allow_downgrade: bool,
+    reinstall: bool,
+) -> Plan {
+    let mut unknown_errors = Vec::new();
+    let mut chosen: Vec<ResolvedApp> = Vec::new();
+    match spec {
+        TargetSpec::AllEnabled => {
+            for r in set.enabled() {
+                chosen.push(r.clone());
+            }
+        }
+        TargetSpec::Names(names) => {
+            let mut seen = BTreeSet::new();
+            for name in names {
+                match set.find(name) {
+                    Some(r) => {
+                        if seen.insert(r.app.id.clone()) {
+                            chosen.push(r.clone());
+                        }
+                    }
+                    None => unknown_errors.push((
+                        name.clone(),
+                        format!("unknown app '{}' (not found in catalog)", name),
+                    )),
+                }
+            }
+        }
+    }
+    let mut items = Vec::new();
+    for r in chosen {
+        let entry = av.and_then(|a| a.apps.get(&r.app.id)).cloned();
+        let inst = installed_cat.get(&r.app.package).cloned();
+        let mut item = PlanItem {
+            app: r,
+            installed: inst.clone(),
+            available: entry.clone(),
+            action: None,
+            skip_reason: None,
+            error: None,
+        };
+        if av.is_none() {
+            item.error = Some("no release cache found (run apkpm update)".to_string());
+            items.push(item);
+            continue;
+        }
+        let Some(e) = entry.as_ref() else {
+            item.error = Some("no cached release data for this app (run apkpm update)".to_string());
+            items.push(item);
+            continue;
+        };
+        if let Some(err) = &e.error {
+            item.error = Some(format!("update failed: {}", err));
+            items.push(item);
+            continue;
+        }
+        if e.selected.is_empty() {
+            item.error = Some("no selected assets in cache (run apkpm update)".to_string());
+            items.push(item);
+            continue;
+        }
+        if let Some(inst) = &inst {
+            let rel_v = e.version.as_deref().and_then(parse_numeric_version);
+            let inst_v = inst.version_name.as_deref().and_then(parse_numeric_version);
+            match (rel_v, inst_v) {
+                (Some(rv), Some(iv)) => match cmp_numeric(&rv, &iv) {
+                    std::cmp::Ordering::Greater => item.action = Some(ActionKind::Upgrade),
+                    std::cmp::Ordering::Equal => {
+                        if reinstall {
+                            item.action = Some(ActionKind::Reinstall);
+                        } else {
+                            item.skip_reason = Some(
+                                "versionName matches release; versionCode unknown until download (use --reinstall to reinstall)"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    std::cmp::Ordering::Less => {
+                        if allow_downgrade {
+                            item.action = Some(ActionKind::Downgrade);
+                        } else {
+                            item.skip_reason = Some(
+                                "installed versionName is newer than release; versionCode unknown until download (use --allow-downgrade)"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                },
+                _ => item.action = Some(ActionKind::Verify),
+            }
+        } else if install_cmd {
+            item.action = Some(ActionKind::Install);
+        } else {
+            item.skip_reason = Some(format!(
+                "not installed (use apkpm install {})",
+                item.app.app.id
+            ));
+        }
+        items.push(item);
+    }
+    Plan {
+        items,
+        unknown_errors,
+    }
+}
+
+fn installed_display(inst: &InstalledStatus) -> String {
+    match &inst.version_name {
+        Some(v) if !v.is_empty() => v.clone(),
+        _ => format!("versionCode {}", inst.version_code),
+    }
+}
+
+fn dry_run_line(item: &PlanItem) -> Option<String> {
+    let action = item.action?;
+    let e = item.available.as_ref()?;
+    let tag = &e.tag;
+    let id = &item.app.app.id;
+    Some(match action {
+        ActionKind::Install => format!("would install {} {}", id, tag),
+        ActionKind::Upgrade => format!(
+            "would upgrade {} {} -> {} (preliminary, based on versionName; versionCode verified after download)",
+            id,
+            item.installed
+                .as_ref()
+                .map(installed_display)
+                .unwrap_or_default(),
+            tag
+        ),
+        ActionKind::Downgrade => format!(
+            "would downgrade {} {} -> {} (preliminary, based on versionName; versionCode verified after download)",
+            id,
+            item.installed
+                .as_ref()
+                .map(installed_display)
+                .unwrap_or_default(),
+            tag
+        ),
+        ActionKind::Reinstall => format!(
+            "would reinstall {} {} -> {}",
+            id,
+            item.installed
+                .as_ref()
+                .map(installed_display)
+                .unwrap_or_default(),
+            tag
+        ),
+        ActionKind::Verify => {
+            if item.installed.is_some() {
+                format!(
+                    "would upgrade {} {} -> {}: unknown version; will verify after download",
+                    id,
+                    item.installed
+                        .as_ref()
+                        .map(installed_display)
+                        .unwrap_or_default(),
+                    tag
+                )
+            } else {
+                format!(
+                    "would install {} {}: unknown version; will verify after download",
+                    id, tag
+                )
+            }
+        }
+    })
+}
+
+fn sanitize_asset_filename(name: &str, idx: usize) -> String {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let mut s: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while s.starts_with('.') {
+        s.remove(0);
+    }
+    if s.is_empty() {
+        s = "asset.apk".to_string();
+    }
+    format!("{}-{}", idx, s)
+}
+
+pub fn cmd_upgrade(
+    ctx: &mut Ctx,
+    args: &[String],
+    dry_run: bool,
+    allow_downgrade: bool,
+    reinstall: bool,
+) -> Result<u8> {
+    let spec = if args.is_empty() {
+        TargetSpec::AllEnabled
+    } else {
+        TargetSpec::Names(args.to_vec())
+    };
+    run_transaction(ctx, spec, false, dry_run, allow_downgrade, reinstall)
+}
+
+pub fn cmd_install(ctx: &mut Ctx, app: &str, reinstall: bool, allow_downgrade: bool) -> Result<u8> {
+    run_transaction(
+        ctx,
+        TargetSpec::Names(vec![app.to_string()]),
+        true,
+        false,
+        allow_downgrade,
+        reinstall,
+    )
+}
+
+fn run_transaction(
+    ctx: &mut Ctx,
+    spec: TargetSpec,
+    install_cmd: bool,
+    dry_run: bool,
+    allow_downgrade: bool,
+    reinstall: bool,
+) -> Result<u8> {
+    if dry_run {
+        // No colors, spinners or carriage returns in --dry-run output.
+        ctx.ui.force_plain();
+    }
+    let set = resolve_catalog(ctx)?;
+    let av = state::load_available(ctx)?;
+    let packages = device::list_packages(ctx)?;
+    let installed_cat = gather_installed(ctx, &set, &packages);
+
+    ctx.ui.step("Resolving apps...");
+    let plan = build_plan(
+        &set,
+        av.as_ref(),
+        &installed_cat,
+        &spec,
+        install_cmd,
+        allow_downgrade,
+        reinstall,
+    );
+
+    let mut failures: Vec<(String, String)> = plan.unknown_errors.clone();
+    let mut table_rows: Vec<Vec<Cell>> = Vec::new();
+    let mut actions: Vec<usize> = Vec::new();
+    let mut upgrade_count = 0usize;
+    let mut install_count = 0usize;
+    let mut skip_count = 0usize;
+    for (idx, item) in plan.items.iter().enumerate() {
+        if let Some(err) = &item.error {
+            failures.push((item.app.app.id.clone(), err.clone()));
+        }
+        let inst_cell = item
+            .installed
+            .as_ref()
+            .map(|i| {
+                format!(
+                    "{} ({})",
+                    i.version_code,
+                    i.version_name.as_deref().unwrap_or("?")
+                )
+            })
+            .unwrap_or_else(|| "-".to_string());
+        let avail_cell = item
+            .available
+            .as_ref()
+            .map(|e| {
+                if e.tag.is_empty() {
+                    "-".to_string()
+                } else {
+                    e.tag.clone()
+                }
+            })
+            .unwrap_or_else(|| "-".to_string());
+        let size_cell = match &item.available {
+            Some(e) if !e.selected.is_empty() => {
+                let sizes: Vec<u64> = e.selected.iter().filter_map(|a| a.size).collect();
+                let sum: u64 = sizes.iter().sum();
+                if sum > 0 {
+                    format_size(sum)
+                } else {
+                    "-".to_string()
+                }
+            }
+            _ => "-".to_string(),
+        };
+        let action_cell = if item.error.is_some() {
+            Cell::styled("error", Style::Red)
+        } else if item.action.is_some() {
+            actions.push(idx);
+            if item.action == Some(ActionKind::Install) {
+                install_count += 1;
+            } else {
+                upgrade_count += 1;
+            }
+            Cell::new(item.action.unwrap().as_str())
+        } else {
+            skip_count += 1;
+            Cell::styled("skip", Style::Dim)
+        };
+        table_rows.push(vec![
+            Cell::new(item.app.app.id.as_str()),
+            Cell::new(inst_cell),
+            Cell::new(avail_cell),
+            Cell::new(size_cell),
+            action_cell,
+        ]);
+    }
+
+    if plan.items.is_empty() && plan.unknown_errors.is_empty() {
+        ctx.ui.summary("Nothing to do.");
+        return Ok(0);
+    }
+
+    let headers = ["App", "Installed", "Available", "Size", "Action"];
+    ctx.ui.table(&headers, &table_rows);
+    for item in &plan.items {
+        if let Some(reason) = &item.skip_reason {
+            ctx.ui
+                .line(&format!("skip {}: {}", item.app.app.id, reason));
+        }
+    }
+    let err_count = plan.items.iter().filter(|i| i.error.is_some()).count();
+    let mut summary = format!(
+        "Transaction summary: {} upgrade, {} install, {} skip",
+        upgrade_count, install_count, skip_count
+    );
+    if err_count > 0 {
+        summary.push_str(&format!(", {} error", err_count));
+    }
+    ctx.ui.summary(&summary);
+
+    if dry_run {
+        for &idx in &actions {
+            if let Some(line) = dry_run_line(&plan.items[idx]) {
+                ctx.ui.data(&line);
+            }
+        }
+        ctx.ui.data("Dry run: no changes made.");
+        if !failures.is_empty() {
+            ctx.ui.summary(&format!("Failed: {}", failures.len()));
+            for (id, msg) in &failures {
+                ctx.ui.fail(&format!("{}: {}", id, msg));
+            }
+            return Ok(1);
+        }
+        return Ok(0);
+    }
+
+    if actions.is_empty() {
+        if failures.is_empty() {
+            ctx.ui.summary("Nothing to do.");
+            return Ok(0);
+        }
+        ctx.ui.summary(&format!("Failed: {}", failures.len()));
+        for (id, msg) in &failures {
+            ctx.ui.fail(&format!("{}: {}", id, msg));
+        }
+        return Ok(1);
+    }
+
+    if ctx.ui.is_interactive() && !ctx.assume_yes {
+        let stdin = io::stdin();
+        let mut lock = stdin.lock();
+        let proceed = ctx.ui.confirm("Proceed? [y/N] ", &mut lock);
+        if !proceed {
+            ctx.ui.summary("Aborted.");
+            return Ok(0);
+        }
+    }
+
+    let backend = backend::resolve(ctx)?;
+    let total_actions = actions.len();
+    let mut installed_count = 0usize;
+    for (n, &idx) in actions.iter().enumerate() {
+        let item = &plan.items[idx];
+        ctx.ui.heading(&format!(
+            "[{}/{}] {} ({})",
+            n + 1,
+            total_actions,
+            item.app.app.id,
+            item.app.app.package
+        ));
+        match execute_item(ctx, &backend, item, allow_downgrade, reinstall) {
+            Ok(ExecOutcome::Installed) => installed_count += 1,
+            Ok(ExecOutcome::AlreadyCurrent) => {}
+            Err(e) => {
+                let msg = ctx.redact(&format!("{:#}", e));
+                ctx.ui.fail(&msg);
+                ctx.log(&format!("{}: failed: {}", item.app.app.id, msg));
+                failures.push((item.app.app.id.clone(), msg));
+            }
+        }
+    }
+
+    ctx.log(&format!(
+        "transaction finished: {} installed, {} failed",
+        installed_count,
+        failures.len()
+    ));
+    if !failures.is_empty() {
+        ctx.ui.summary(&format!("Failed: {}", failures.len()));
+        for (id, msg) in &failures {
+            ctx.ui.fail(&format!("{}: {}", id, msg));
+        }
+        return Ok(1);
+    }
+    if installed_count == 0 {
+        ctx.ui.summary("Nothing to do.");
+        return Ok(0);
+    }
+    ctx.ui.success("Complete!");
+    Ok(0)
+}
+
+enum ExecOutcome {
+    Installed,
+    AlreadyCurrent,
+}
+
+fn execute_item(
+    ctx: &mut Ctx,
+    backend: &ResolvedBackend,
+    item: &PlanItem,
+    allow_downgrade: bool,
+    reinstall: bool,
+) -> Result<ExecOutcome> {
+    let tmp_dir = make_temp_dir(&ctx.env.cache_tmp_dir(), "dl")?;
+    let res = execute_item_inner(ctx, backend, item, allow_downgrade, reinstall, &tmp_dir);
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_item_inner(
+    ctx: &mut Ctx,
+    backend: &ResolvedBackend,
+    item: &PlanItem,
+    allow_downgrade: bool,
+    reinstall: bool,
+    tmp_dir: &std::path::Path,
+) -> Result<ExecOutcome> {
+    let app = &item.app.app;
+    let entry = item
+        .available
+        .as_ref()
+        .ok_or_else(|| anyhow!("no cached release data for {}", app.id))?;
+
+    // 1. Download selected assets.
+    let download_policy = match app.source {
+        catalog::Source::Github => http::DownloadPolicy::github(),
+        catalog::Source::Gitlab => http::DownloadPolicy::gitlab(&ctx.gitlab_host()),
+    };
+    let mut downloads: Vec<DownloadedAsset> = Vec::new();
+    let mut digest_results: Vec<(String, github::DigestCheck, u64, u64)> = Vec::new();
+    for (i, asset) in entry.selected.iter().enumerate() {
+        let dest = tmp_dir.join(sanitize_asset_filename(&asset.name, i));
+        let total_hint = asset.size.filter(|s| *s > 0);
+        let expected_size = asset.size.unwrap_or(0);
+        let mut ui = take_ui(ctx);
+        let dl = http::download(
+            ctx,
+            &asset.url,
+            &dest,
+            total_hint,
+            &mut ui,
+            &app.id,
+            &entry.tag,
+            &download_policy,
+        );
+        ctx.ui = ui;
+        let out = dl?;
+        let check = github::verify_asset_digest(
+            &asset.name,
+            expected_size,
+            asset.digest.as_deref(),
+            &out.sha256,
+            out.size,
+        )
+        .map_err(|e| anyhow!("{}", ctx.redact(&format!("{:#}", e))))?;
+        digest_results.push((asset.name.clone(), check.clone(), out.size, expected_size));
+        downloads.push(DownloadedAsset {
+            asset_name: asset.name.clone(),
+            path: dest,
+            sha256: out.sha256,
+            size: out.size,
+            digest_verified: matches!(check, github::DigestCheck::Verified),
+        });
+    }
+
+    // 2. Verify.
+    ctx.ui.step("Verifying");
+    for (name, check, size, _expected) in &digest_results {
+        match check {
+            github::DigestCheck::Verified => ctx.ui.check(true, "digest sha256"),
+            github::DigestCheck::NoDigest => {
+                ctx.log(&format!(
+                    "warning: no digest in release metadata for {}; verified size only",
+                    name
+                ));
+                ctx.ui.check(
+                    true,
+                    &format!(
+                        "size {} (no digest in release metadata)",
+                        format_size(*size)
+                    ),
+                );
+            }
+            github::DigestCheck::Unsupported(d) => {
+                let msg = format!(
+                    "unsupported digest '{}' for {}; verified size only",
+                    d, name
+                );
+                ctx.ui.check(false, &msg);
+                ctx.log(&format!("warning: {}", msg));
+                ctx.ui.check(true, &format!("size {}", format_size(*size)));
+            }
+        }
+    }
+    let device = device::device_info(ctx)?;
+    let set = apk::verify_apk_set(ctx, app, &downloads, &device)?;
+    ctx.ui.check(true, &format!("package {}", app.package));
+    let new_vc = set.base.version_code;
+    match &item.installed {
+        Some(inst) if inst.version_code != new_vc => {
+            ctx.ui.check(
+                true,
+                &format!("versionCode {} -> {}", inst.version_code, new_vc),
+            );
+        }
+        Some(_) => ctx
+            .ui
+            .check(true, &format!("versionCode {} (same as installed)", new_vc)),
+        None => ctx.ui.check(true, &format!("versionCode {}", new_vc)),
+    }
+    if let Some(min) = set.base.min_sdk {
+        ctx.ui
+            .check(true, &format!("minSdk {} <= {}", min, device.sdk));
+    }
+    let abis = apk::matched_abis(&set, &device);
+    if !abis.is_empty() {
+        ctx.ui.check(true, &format!("ABI {}", abis.join(", ")));
+    }
+
+    // 3. Signature policy.
+    let installed_cert = match &item.installed {
+        Some(_) => Some(device::installed_cert(ctx, &app.package)?),
+        None => None,
+    };
+    let st = state::load_state(ctx)?;
+    let catalog_pin = app.normalized_cert();
+    let state_pin = st
+        .installed
+        .get(&app.package)
+        .map(|r| r.cert_sha256.as_str())
+        .and_then(policy::normalize_pin);
+    let verdict = policy::check_signature_policy(
+        installed_cert.as_deref(),
+        catalog_pin.as_deref(),
+        state_pin.as_deref(),
+        &set.cert_sha256,
+    )
+    .map_err(|msg| anyhow!("{}", msg))?;
+    ctx.ui.check(true, verdict.message());
+
+    // 4. versionCode vs installed.
+    if let Some(inst) = &item.installed {
+        if new_vc == inst.version_code && !reinstall {
+            ctx.ui.check(
+                true,
+                &format!("versionCode {} is already installed", new_vc),
+            );
+            ctx.ui.line("Already current.");
+            return Ok(ExecOutcome::AlreadyCurrent);
+        }
+        if new_vc < inst.version_code && !allow_downgrade {
+            bail!(
+                "versionCode {} is older than installed {} (use --allow-downgrade)",
+                new_vc,
+                inst.version_code
+            );
+        }
+    }
+    let downgrade = item
+        .installed
+        .as_ref()
+        .map(|i| new_vc < i.version_code)
+        .unwrap_or(false);
+
+    // 5. Backup installed APKs.
+    if item.installed.is_some() {
+        ctx.ui.step("Backing up");
+        match state::create_backup(ctx, &app.package, Some(&app.id)) {
+            Ok(meta) => ctx.ui.check(
+                true,
+                &format!("saved to backups/{}/{}", app.package, meta.version_code),
+            ),
+            Err(e) => {
+                let msg = ctx.redact(&format!("{:#}", e));
+                ctx.ui
+                    .check(false, &format!("backup failed (continuing): {}", msg));
+                ctx.log(&format!("backup failed for {}: {}", app.package, msg));
+            }
+        }
+    }
+
+    // 6. Install through the backend.
+    let staged = backend::staged_names_for(&set.files);
+    let params = InstallParams {
+        package: &app.package,
+        version_code: new_vc,
+        version_name: set.base.version_name.as_deref(),
+        cert_sha256: &set.cert_sha256,
+        files: &set.files,
+        staged: &staged,
+        downgrade,
+    };
+    ctx.ui.step_start("Installing");
+    let mut ui = take_ui(ctx);
+    let inst = backend::install(ctx, backend, &mut ui, &params);
+    ctx.ui = ui;
+    let pm = match inst {
+        Ok(pm) => pm,
+        Err(e) => {
+            let msg = ctx.redact(&format!("{:#}", e));
+            ctx.ui.step_finish(false, &msg);
+            bail!("install failed: {}", msg);
+        }
+    };
+    match &pm {
+        PmResult::Success => ctx.ui.step_finish(true, "Success"),
+        PmResult::Failure(reason) => {
+            let detail = format!("Failure [{}]", reason);
+            ctx.ui.step_finish(false, &detail);
+            bail!("install failed: {}", detail);
+        }
+        PmResult::Unknown(_) => {
+            let msg = format!("install failed: {}", pm.detail());
+            ctx.ui.step_finish(false, &msg);
+            bail!("{}", msg);
+        }
+    }
+
+    // 7. Post-install verification (up to 3 attempts, 0.5s apart).
+    verify_installed_version(ctx, &app.package, new_vc)?;
+    ctx.ui.step("Verifying installed");
+    ctx.ui.check(true, &format!("versionCode {}", new_vc));
+
+    // 8. Record state (pin via TOFU or keep existing).
+    let mut st = state::load_state(ctx)?;
+    state::record_installed(
+        &mut st,
+        &app.package,
+        &set.cert_sha256,
+        new_vc,
+        set.base.version_name.as_deref(),
+        Some(&entry.tag),
+        Some(&app.id),
+    );
+    state::save_state(ctx, &st)?;
+    Ok(ExecOutcome::Installed)
+}
+
+/// Poll `pm list packages --show-versioncode` up to 3 times (0.5s apart).
+fn verify_installed_version(ctx: &Ctx, pkg: &str, expected: i64) -> Result<()> {
+    let mut last: Option<i64> = None;
+    let mut present = false;
+    for attempt in 0..3 {
+        let pkgs = device::list_packages(ctx)?;
+        if let Some(p) = pkgs.get(pkg) {
+            present = true;
+            last = p.version_code;
+            if p.version_code == Some(expected) {
+                return Ok(());
+            }
+        } else {
+            present = false;
+            last = None;
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    let got = if !present {
+        "package not installed".to_string()
+    } else {
+        match last {
+            Some(v) => format!("versionCode {}", v),
+            None => "versionCode unknown".to_string(),
+        }
+    };
+    bail!(
+        "post-install verification failed: expected versionCode {}, device reports {}",
+        expected,
+        got
+    );
+}
+
+// ======================================================================
+// remove
+// ======================================================================
+
+pub fn cmd_remove(ctx: &mut Ctx, app_arg: &str, keep_data: bool) -> Result<u8> {
+    let set = resolve_catalog(ctx)?;
+    let r = set
+        .find(app_arg)
+        .ok_or_else(|| anyhow!("unknown app '{}' (not found in catalog)", app_arg))?;
+    let app = r.app.clone();
+    let packages = device::list_packages(ctx)?;
+    if !packages.contains_key(&app.package) {
+        bail!("package '{}' is not installed", app.package);
+    }
+    let backend = backend::resolve(ctx)?;
+    ctx.ui.step("Resolving apps...");
+    ctx.ui.line(&format!("Remove {} ({})", app.id, app.package));
+    if keep_data {
+        ctx.ui.line("Keeping app data (-k).");
+    }
+    if ctx.ui.is_interactive() && !ctx.assume_yes {
+        let stdin = io::stdin();
+        let mut lock = stdin.lock();
+        if !ctx.ui.confirm("Proceed? [y/N] ", &mut lock) {
+            ctx.ui.summary("Aborted.");
+            return Ok(0);
+        }
+    }
+    ctx.ui.step_start("Uninstalling");
+    let mut ui = take_ui(ctx);
+    let uninst = backend::uninstall(ctx, &backend, &mut ui, &app.package, keep_data);
+    ctx.ui = ui;
+    let pm = match uninst {
+        Ok(pm) => pm,
+        Err(e) => {
+            let msg = ctx.redact(&format!("{:#}", e));
+            ctx.ui.step_finish(false, &msg);
+            ctx.ui.fail(&format!("uninstall failed: {}", msg));
+            ctx.ui.summary("Failed: 1");
+            return Ok(1);
+        }
+    };
+    match &pm {
+        PmResult::Success => ctx.ui.step_finish(true, "Success"),
+        other => {
+            let detail = other.detail();
+            ctx.ui.step_finish(false, &detail);
+            ctx.ui.fail(&format!("uninstall failed: {}", detail));
+            ctx.ui.summary("Failed: 1");
+            return Ok(1);
+        }
+    }
+    ctx.ui.step("Verifying removal");
+    let mut gone = false;
+    for attempt in 0..3 {
+        let pkgs = device::list_packages(ctx)?;
+        if !pkgs.contains_key(&app.package) {
+            gone = true;
+            break;
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    if !gone {
+        ctx.ui
+            .check(false, &format!("{} is still installed", app.package));
+        ctx.ui.summary("Failed: 1");
+        return Ok(1);
+    }
+    ctx.ui.check(true, &format!("{} removed", app.package));
+    ctx.log(&format!(
+        "remove: {} ({}) done (keep_data={})",
+        app.id, app.package, keep_data
+    ));
+    ctx.ui.success("Complete!");
+    Ok(0)
+}
+
+// ======================================================================
+// rollback
+// ======================================================================
+
+pub fn cmd_rollback(ctx: &mut Ctx, app_arg: &str, to: Option<i64>) -> Result<u8> {
+    let set = resolve_catalog(ctx)?;
+    let r = set
+        .find(app_arg)
+        .ok_or_else(|| anyhow!("unknown app '{}' (not found in catalog)", app_arg))?;
+    let app = r.app.clone();
+    let packages = device::list_packages(ctx)?;
+    if !packages.contains_key(&app.package) {
+        bail!("package '{}' is not installed", app.package);
+    }
+    let backend = backend::resolve(ctx)?;
+    let (inst_vc, _inst_vn) = device::installed_version(ctx, &app.package)?;
+    let entry = state::find_backup(ctx, &app.package, to)?;
+    let files = state::backup_apk_paths(&entry)?;
+    if files.is_empty() {
+        bail!("backup {} has no APK files", entry.dir.display());
+    }
+    for f in &files {
+        if !f.is_file() {
+            bail!("backup file missing: {}", f.display());
+        }
+    }
+    // Validate backup APKs: every file belongs to the package and matches the pin.
+    let st = state::load_state(ctx)?;
+    let cat_pin = app.normalized_cert();
+    let state_pin = st
+        .installed
+        .get(&app.package)
+        .map(|x| x.cert_sha256.as_str())
+        .and_then(policy::normalize_pin);
+    let pin = match (cat_pin, state_pin) {
+        (Some(c), Some(s)) if c != s => bail!(
+            "PIN_CONFLICT: catalog cert_sha256 {} differs from state pin {}",
+            c,
+            s
+        ),
+        (Some(c), _) => c,
+        (None, Some(s)) => s,
+        (None, None) => bail!(
+            "no certificate pin (catalog or state) for {}; cannot verify backup",
+            app.package
+        ),
+    };
+    let mut base_badging = None;
+    let mut cert_sha256 = None;
+    for (i, f) in files.iter().enumerate() {
+        let cert = signing::cert_sha256_from_file(f)
+            .with_context(|| format!("read signature of backup file {}", f.display()))?;
+        if cert != pin {
+            bail!(
+                "CERT_PIN_MISMATCH: backup file {} certificate {} differs from pin {}",
+                f.display(),
+                cert,
+                pin
+            );
+        }
+        let b = apk::run_aapt2_badging(ctx, f)
+            .with_context(|| format!("read badging of backup file {}", f.display()))?;
+        if b.package != app.package {
+            bail!(
+                "backup file {} contains package '{}', expected '{}'",
+                f.display(),
+                b.package,
+                app.package
+            );
+        }
+        if i == 0 {
+            base_badging = Some(b);
+            cert_sha256 = Some(cert);
+        }
+    }
+    let base = base_badging.ok_or_else(|| anyhow!("backup has no base APK"))?;
+    let cert = cert_sha256.unwrap();
+    let backup_vc = base.version_code;
+
+    ctx.ui.step("Resolving apps...");
+    ctx.ui.line(&format!(
+        "Rollback {} ({}): versionCode {} -> {}",
+        app.id, app.package, inst_vc, backup_vc
+    ));
+    ctx.ui.warn(
+        "rolling back to another version: app data may be incompatible and is not migrated or cleared automatically",
+    );
+    if ctx.ui.is_interactive() && !ctx.assume_yes {
+        let stdin = io::stdin();
+        let mut lock = stdin.lock();
+        if !ctx.ui.confirm("Proceed? [y/N] ", &mut lock) {
+            ctx.ui.summary("Aborted.");
+            return Ok(0);
+        }
+    }
+    ctx.ui.step("Backing up");
+    match state::create_backup(ctx, &app.package, Some(&app.id)) {
+        Ok(meta) => ctx.ui.check(
+            true,
+            &format!("saved to backups/{}/{}", app.package, meta.version_code),
+        ),
+        Err(e) => {
+            let msg = ctx.redact(&format!("{:#}", e));
+            ctx.ui
+                .check(false, &format!("backup failed (continuing): {}", msg));
+            ctx.log(&format!(
+                "rollback backup failed for {}: {}",
+                app.package, msg
+            ));
+        }
+    }
+    let staged = backend::staged_names_for(&files);
+    let params = InstallParams {
+        package: &app.package,
+        version_code: backup_vc,
+        version_name: base.version_name.as_deref(),
+        cert_sha256: &cert,
+        files: &files,
+        staged: &staged,
+        downgrade: true,
+    };
+    ctx.ui.step_start("Installing");
+    let mut ui = take_ui(ctx);
+    let inst = backend::install(ctx, &backend, &mut ui, &params);
+    ctx.ui = ui;
+    let pm = match inst {
+        Ok(pm) => pm,
+        Err(e) => {
+            let msg = ctx.redact(&format!("{:#}", e));
+            ctx.ui.step_finish(false, &msg);
+            ctx.ui.fail(&format!("install failed: {}", msg));
+            ctx.ui.summary("Failed: 1");
+            return Ok(1);
+        }
+    };
+    match &pm {
+        PmResult::Success => ctx.ui.step_finish(true, "Success"),
+        other => {
+            let detail = other.detail();
+            ctx.ui.step_finish(false, &detail);
+            ctx.ui.fail(&format!("install failed: {}", detail));
+            ctx.ui.summary("Failed: 1");
+            return Ok(1);
+        }
+    }
+    ctx.ui.step("Verifying installed");
+    if let Err(e) = verify_installed_version(ctx, &app.package, backup_vc) {
+        let msg = ctx.redact(&format!("{:#}", e));
+        ctx.ui.check(false, &msg);
+        ctx.ui.summary("Failed: 1");
+        return Ok(1);
+    }
+    ctx.ui.check(true, &format!("versionCode {}", backup_vc));
+    let mut st = state::load_state(ctx)?;
+    state::record_installed(
+        &mut st,
+        &app.package,
+        &cert,
+        backup_vc,
+        base.version_name.as_deref(),
+        None,
+        Some(&app.id),
+    );
+    state::save_state(ctx, &st)?;
+    ctx.log(&format!(
+        "rollback: {} ({}) {} -> {}",
+        app.id, app.package, inst_vc, backup_vc
+    ));
+    ctx.ui.success("Complete!");
+    Ok(0)
+}
+
+// ======================================================================
+// repo add / list / remove
+// ======================================================================
+
+pub fn cmd_repo_add(ctx: &mut Ctx, name: &str, source: &str) -> Result<u8> {
+    if name == catalog::BUILTIN_REPO_NAME {
+        bail!("'builtin' is reserved for the embedded catalog and cannot be replaced");
+    }
+    if !catalog::id_regex().is_match(name) {
+        bail!(
+            "invalid repository name '{}': expected lowercase slug [a-z0-9][a-z0-9_-]*",
+            name
+        );
+    }
+    let source = source.trim();
+    if source.is_empty() {
+        bail!("repository URL or path must not be empty");
+    }
+    let scheme = http::url_scheme(source);
+    if matches!(scheme.as_deref(), Some("http")) {
+        bail!(
+            "repository URLs must use https; http is not allowed (use a local path or file URL for local catalogs): {}",
+            source
+        );
+    }
+    if let Some(s) = scheme.as_deref() {
+        if s != "https" && s != "file" {
+            bail!(
+                "unsupported repository URL scheme '{}' in '{}' (expected https URL or a local path)",
+                s,
+                source
+            );
+        }
+    }
+    let is_https = matches!(scheme.as_deref(), Some("https"));
+    let stored_source;
+    let app_count;
+    if is_https {
+        let bytes = http::fetch_url_bytes(ctx, source)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| anyhow!("repository document at {} is not valid UTF-8", source))?;
+        let cat = catalog::parse_external_catalog(&text)
+            .with_context(|| format!("repository '{}' ({})", name, source))?;
+        app_count = cat.apps.len();
+        crate::util::atomic_write(&ctx.env.repo_cache_path(name), text.as_bytes())?;
+        stored_source = source.to_string();
+    } else {
+        let raw = match scheme.as_deref() {
+            Some("file") => {
+                let idx = source.find("://").unwrap_or(0);
+                let rest = &source[idx + 3..];
+                rest.strip_prefix("localhost").unwrap_or(rest)
+            }
+            _ => source,
+        };
+        let path = ctx.expand_home(raw);
+        let canonical = fs::canonicalize(&path)
+            .with_context(|| format!("repository path '{}' not found", path.display()))?;
+        let text = fs::read_to_string(&canonical)
+            .with_context(|| format!("read repository catalog {}", canonical.display()))?;
+        let cat = catalog::parse_external_catalog(&text)
+            .with_context(|| format!("repository '{}' ({})", name, canonical.display()))?;
+        app_count = cat.apps.len();
+        stored_source = canonical.to_string_lossy().into_owned();
+    }
+    let mut cfg = ctx.config.clone();
+    let mut replaced = false;
+    for repo in cfg.repos.iter_mut() {
+        if repo.name == name {
+            repo.url = stored_source.clone();
+            replaced = true;
+            break;
+        }
+    }
+    if !replaced {
+        cfg.repos.push(RepoCfg {
+            name: name.to_string(),
+            url: stored_source.clone(),
+        });
+    }
+    cfg.save(&ctx.env.config_path)?;
+    ctx.config = cfg;
+    let verb = if replaced { "Updated" } else { "Added" };
+    ctx.ui.data(&format!(
+        "{} repository {} ({}): {} apps.",
+        verb, name, stored_source, app_count
+    ));
+    ctx.log(&format!(
+        "repo: {} {} ({}), {} apps",
+        verb.to_lowercase(),
+        name,
+        stored_source,
+        app_count
+    ));
+    // Surface duplicate warnings right away.
+    if let Ok(set) = catalog::resolve(&ctx.config, &ctx.env.repos_cache_dir()) {
+        for w in &set.warnings {
+            ctx.ui.warn(w);
+        }
+    }
+    Ok(0)
+}
+
+pub fn cmd_repo_list(ctx: &mut Ctx) -> Result<u8> {
+    let headers = ["NAME", "SOURCE", "APPS"];
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+    let builtin = catalog::load_builtin()?;
+    rows.push(vec![
+        Cell::new("builtin"),
+        Cell::new("(embedded)"),
+        Cell::new(builtin.apps.len().to_string()),
+    ]);
+    let mut warnings = Vec::new();
+    for repo in &ctx.config.repos {
+        match catalog::load_external_catalog(&repo.name, &repo.url, &ctx.env.repos_cache_dir()) {
+            Ok(cat) => rows.push(vec![
+                Cell::new(repo.name.as_str()),
+                Cell::new(repo.url.as_str()),
+                Cell::new(cat.apps.len().to_string()),
+            ]),
+            Err(e) => {
+                warnings.push(format!(
+                    "repository '{}': {:#}",
+                    repo.name,
+                    ctx.redact(&format!("{:#}", e))
+                ));
+                rows.push(vec![
+                    Cell::new(repo.name.as_str()),
+                    Cell::new(repo.url.as_str()),
+                    Cell::styled("error", Style::Red),
+                ]);
+            }
+        }
+    }
+    ctx.ui.data_table(&headers, &rows);
+    for w in warnings {
+        ctx.ui.warn(&w);
+    }
+    Ok(0)
+}
+
+pub fn cmd_repo_remove(ctx: &mut Ctx, name: &str) -> Result<u8> {
+    if name == catalog::BUILTIN_REPO_NAME {
+        bail!("cannot remove the builtin repository");
+    }
+    if !catalog::id_regex().is_match(name) {
+        bail!(
+            "invalid repository name '{}' (expected lowercase slug [a-z0-9][a-z0-9_-]*)",
+            name
+        );
+    }
+    let Some(pos) = ctx.config.repos.iter().position(|r| r.name == name) else {
+        bail!("unknown repository '{}'", name);
+    };
+    let mut cfg = ctx.config.clone();
+    cfg.repos.remove(pos);
+    cfg.save(&ctx.env.config_path)?;
+    ctx.config = cfg;
+    let cache = ctx.env.repo_cache_path(name);
+    if cache.exists() {
+        let _ = fs::remove_file(&cache);
+    }
+    ctx.ui.data(&format!("Removed repository {}.", name));
+    ctx.log(&format!("repo: removed {}", name));
+    Ok(0)
+}
+
+// ======================================================================
+// doctor
+// ======================================================================
+
+fn combine_output_text(stdout: &[u8], stderr: &[u8]) -> String {
+    let a = String::from_utf8_lossy(stdout);
+    let b = String::from_utf8_lossy(stderr);
+    if a.trim().is_empty() {
+        b.into_owned()
+    } else if b.trim().is_empty() {
+        a.into_owned()
+    } else {
+        format!("{}\n{}", a.trim_end(), b.trim_end())
+    }
+}
+
+fn dline(ui: &mut Ui, ok: bool, name: &str, detail: &str, critical: bool) -> bool {
+    let tag = if ok {
+        ui.style(Style::Green, "PASS")
+    } else {
+        ui.style(Style::Red, "FAIL")
+    };
+    let suffix = if !ok && !critical {
+        " (non-critical)"
+    } else {
+        ""
+    };
+    ui.data(&format!("[{}] {}: {}{}", tag, name, detail, suffix));
+    ok
+}
+
+pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
+    let mut critical = 0usize;
+
+    // 1. Version / build.
+    dline(
+        &mut ctx.ui,
+        true,
+        "version",
+        &format!("apkpm {}", env!("CARGO_PKG_VERSION")),
+        false,
+    );
+
+    // 2. aapt2.
+    match ctx.aapt2() {
+        None => {
+            let detail =
+                "aapt2 not found in PATH (install the Termux aapt2 package or set APKPM_AAPT2)";
+            if !dline(&mut ctx.ui, false, "aapt2", detail, true) {
+                critical += 1;
+            }
+        }
+        Some(bin) => {
+            let argv = vec![bin.to_string_lossy().into_owned(), "version".to_string()];
+            let out = crate::proc::run_simple(
+                &argv,
+                &crate::proc::RunOpts::new().timeout(Duration::from_secs(15)),
+            );
+            match out {
+                Ok(o)
+                    if o.success
+                        && !combine_output_text(&o.stdout, &o.stderr).trim().is_empty() =>
+                {
+                    // `aapt2 version` prints to stderr on Termux; use stdout+stderr.
+                    let combined = combine_output_text(&o.stdout, &o.stderr);
+                    let v = combined.lines().next().unwrap_or("").trim().to_string();
+                    dline(
+                        &mut ctx.ui,
+                        true,
+                        "aapt2",
+                        &format!("{} ({})", bin.display(), brief(&v, 70)),
+                        true,
+                    );
+                }
+                Ok(o) => {
+                    let detail = format!(
+                        "{}: `aapt2 version` failed: {}",
+                        bin.display(),
+                        brief(&ctx.redact(&o.excerpt(120)), 120)
+                    );
+                    if !dline(&mut ctx.ui, false, "aapt2", &detail, true) {
+                        critical += 1;
+                    }
+                }
+                Err(e) => {
+                    let detail = format!(
+                        "{}: cannot run: {}",
+                        bin.display(),
+                        brief(&ctx.redact(&format!("{:#}", e)), 120)
+                    );
+                    if !dline(&mut ctx.ui, false, "aapt2", &detail, true) {
+                        critical += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Device info.
+    match device::device_info(ctx) {
+        Ok(d) => {
+            dline(
+                &mut ctx.ui,
+                true,
+                "device",
+                &format!("sdk {}, abis {}", d.sdk, d.abis.join(", ")),
+                true,
+            );
+        }
+        Err(e) => {
+            let detail = brief(&ctx.redact(&format!("{:#}", e)), 160);
+            if !dline(&mut ctx.ui, false, "device", &detail, true) {
+                critical += 1;
+            }
+        }
+    }
+
+    // 4. pm queries.
+    match device::list_packages(ctx) {
+        Ok(pkgs) => {
+            dline(
+                &mut ctx.ui,
+                true,
+                "pm",
+                &format!("{} packages reported", pkgs.len()),
+                true,
+            );
+        }
+        Err(e) => {
+            let detail = brief(&ctx.redact(&format!("{:#}", e)), 160);
+            if !dline(&mut ctx.ui, false, "pm", &detail, true) {
+                critical += 1;
+            }
+        }
+    }
+
+    // 5. Backend.
+    let setting = ctx.backend_setting();
+    if setting == "mock" {
+        dline(
+            &mut ctx.ui,
+            true,
+            "backend",
+            "mock (configured, test backend)",
+            true,
+        );
+        dline(
+            &mut ctx.ui,
+            true,
+            "rish",
+            "not required for mock backend",
+            false,
+        );
+    } else {
+        let rish = ctx.rish_path();
+        let dex = ctx.config.rish_dex_path(&ctx.env.home);
+        let rish_uid = backend::probe_rish(ctx);
+        let rish_ok = rish_uid == Some(2000);
+        if rish_ok {
+            let dex_ok = dex.is_file();
+            let detail = if dex_ok {
+                format!("{} (uid 2000, dex {})", rish.display(), dex.display())
+            } else {
+                format!(
+                    "{} (uid 2000, dex missing at {})",
+                    rish.display(),
+                    dex.display()
+                )
+            };
+            dline(&mut ctx.ui, dex_ok, "rish", &detail, false);
+        } else if !rish.exists() {
+            dline(
+                &mut ctx.ui,
+                false,
+                "rish",
+                &format!("not found at {}", rish.display()),
+                false,
+            );
+        } else {
+            dline(
+                &mut ctx.ui,
+                false,
+                "rish",
+                &format!("{} did not answer as uid 2000", rish.display()),
+                false,
+            );
+        }
+        let ghost_ok = if rish_ok {
+            backend::probe_ghostlock(ctx)
+        } else {
+            false
+        };
+        if rish_ok {
+            let detail = if ghost_ok {
+                format!("root shell via {} works", ctx.ghostlock_root())
+            } else {
+                format!("probe via {} failed", ctx.ghostlock_root())
+            };
+            dline(&mut ctx.ui, ghost_ok, "ghostlock", &detail, false);
+        } else {
+            dline(
+                &mut ctx.ui,
+                false,
+                "ghostlock",
+                "skipped (rish unavailable)",
+                false,
+            );
+        }
+        let su_root = backend::probe_su(ctx);
+        let su_pm = if su_root {
+            backend::probe_su_pm(ctx)
+        } else {
+            false
+        };
+        let su_ok = su_root && su_pm;
+        let su_detail = if su_ok {
+            "root shell via su works (cmd package list packages ok)".to_string()
+        } else if su_root {
+            "root shell via su works but `cmd package list packages` failed".to_string()
+        } else {
+            "su not available or not root".to_string()
+        };
+        dline(&mut ctx.ui, su_ok, "su", &su_detail, false);
+        dline(
+            &mut ctx.ui,
+            rish_ok,
+            "shizuku",
+            if rish_ok {
+                "rish runs as uid 2000"
+            } else {
+                "shizuku (rish) unavailable"
+            },
+            false,
+        );
+        let (be_ok, be_detail) = match setting.as_str() {
+            "auto" => {
+                if rish_ok && ghost_ok {
+                    (true, "ghostlock (auto)".to_string())
+                } else if su_ok {
+                    (true, "su (auto)".to_string())
+                } else if rish_ok {
+                    (true, "shizuku (auto)".to_string())
+                } else {
+                    (
+                        false,
+                        "none available (tried ghostlock, su, shizuku)".to_string(),
+                    )
+                }
+            }
+            "ghostlock" => (
+                rish_ok && ghost_ok,
+                format!(
+                    "ghostlock (configured{})",
+                    if rish_ok && ghost_ok {
+                        ""
+                    } else {
+                        ", probe failed"
+                    }
+                ),
+            ),
+            "su" => (
+                su_ok,
+                format!(
+                    "su (configured{})",
+                    if su_ok { "" } else { ", probe failed" }
+                ),
+            ),
+            "shizuku" => (
+                rish_ok,
+                format!(
+                    "shizuku (configured{})",
+                    if rish_ok { "" } else { ", probe failed" }
+                ),
+            ),
+            other => (false, format!("unknown backend '{}'", other)),
+        };
+        if !dline(&mut ctx.ui, be_ok, "backend", &be_detail, true) {
+            critical += 1;
+        }
+    }
+
+    // 6. GitHub.
+    match http::api_get(ctx, "/rate_limit", None) {
+        Ok(resp) if resp.status == 200 => {
+            let v: serde_json::Value =
+                serde_json::from_slice(&resp.body).unwrap_or(serde_json::Value::Null);
+            let core = &v["resources"]["core"];
+            let limit = core["limit"].as_i64();
+            let remaining = core["remaining"].as_i64();
+            let reset = core["reset"].as_i64();
+            let tok = if ctx.token.is_some() {
+                "token configured (hidden)"
+            } else {
+                "anonymous"
+            };
+            let detail = match (remaining, limit) {
+                (Some(r), Some(l)) => format!(
+                    "{}, rate limit {}/{} (resets {})",
+                    tok,
+                    r,
+                    l,
+                    reset.map(iso8601).unwrap_or_else(|| "unknown".to_string())
+                ),
+                _ => format!("{}, rate limit info unavailable", tok),
+            };
+            dline(&mut ctx.ui, true, "github", &detail, false);
+        }
+        Ok(resp) => {
+            let msg = format!("{:#}", github::api_error(ctx, &resp, "check rate limit"));
+            let detail = brief(&ctx.redact(&msg), 160);
+            dline(&mut ctx.ui, false, "github", &detail, false);
+        }
+        Err(e) => {
+            let detail = brief(&ctx.redact(&format!("{:#}", e)), 160);
+            dline(&mut ctx.ui, false, "github", &detail, false);
+        }
+    }
+
+    // 7. Catalog.
+    match catalog::load_builtin() {
+        Err(e) => {
+            let detail = format!("builtin invalid: {}", brief(&format!("{:#}", e), 160));
+            if !dline(&mut ctx.ui, false, "catalog", &detail, true) {
+                critical += 1;
+            }
+        }
+        Ok(builtin) => match catalog::resolve(&ctx.config, &ctx.env.repos_cache_dir()) {
+            Ok(set) => {
+                let mut repo_fail = false;
+                let warnings = set.warnings.clone();
+                for w in &warnings {
+                    repo_fail = true;
+                    dline(&mut ctx.ui, false, "repo", &brief(w, 160), false);
+                }
+                let n_repos = set.repo_names.len().saturating_sub(1);
+                let detail = format!(
+                    "builtin {} apps, {} repositories, {} apps total{}",
+                    builtin.apps.len(),
+                    n_repos,
+                    set.apps.len(),
+                    if repo_fail {
+                        " (some repositories skipped)"
+                    } else {
+                        ""
+                    }
+                );
+                dline(&mut ctx.ui, !repo_fail, "catalog", &detail, false);
+                if set.apps.is_empty() {
+                    ctx.ui.data(EMPTY_CATALOG_HINT);
+                }
+            }
+            Err(e) => {
+                let detail = brief(&ctx.redact(&format!("{:#}", e)), 160);
+                if !dline(&mut ctx.ui, false, "catalog", &detail, true) {
+                    critical += 1;
+                }
+            }
+        },
+    }
+
+    Ok(if critical > 0 { 1 } else { 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::parse_rc_marker;
+
+    fn status_entry(version: Option<&str>) -> AvailableApp {
+        AvailableApp {
+            id: "a".into(),
+            package: "com.example.a".into(),
+            repo: "o/r".into(),
+            origin: "builtin".into(),
+            tag: "v1.2.0".into(),
+            release_name: None,
+            published_at: None,
+            html_url: None,
+            version: version.map(|s| s.to_string()),
+            assets: vec![],
+            selected: vec![],
+            fetched_at: 0,
+            error: None,
+        }
+    }
+
+    fn inst(vc: i64, vn: Option<&str>) -> InstalledStatus {
+        InstalledStatus {
+            version_code: vc,
+            version_name: vn.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn status_rules() {
+        let e = status_entry(Some("1.2.0"));
+        assert_eq!(
+            compute_status(Some(&e), Some(&inst(5, Some("1.1.0")))),
+            AppStatus::Upgrade
+        );
+        assert_eq!(
+            compute_status(Some(&e), Some(&inst(5, Some("1.2.0")))),
+            AppStatus::Current
+        );
+        assert_eq!(
+            compute_status(Some(&e), Some(&inst(5, Some("1.3.0")))),
+            AppStatus::Current
+        );
+        assert_eq!(
+            compute_status(Some(&e), Some(&inst(5, Some("weird")))),
+            AppStatus::Unknown
+        );
+        assert_eq!(
+            compute_status(Some(&status_entry(None)), Some(&inst(5, Some("1.0")))),
+            AppStatus::Unknown
+        );
+        assert_eq!(compute_status(Some(&e), None), AppStatus::NotInstalled);
+        assert_eq!(
+            compute_status(None, Some(&inst(5, Some("1.0")))),
+            AppStatus::Unknown
+        );
+        assert_eq!(compute_status(None, None), AppStatus::NotInstalled);
+        let mut err = status_entry(Some("1.2.0"));
+        err.error = Some("network".into());
+        assert_eq!(
+            compute_status(Some(&err), Some(&inst(5, Some("1.0")))),
+            AppStatus::Error
+        );
+        assert_eq!(compute_status(Some(&err), None), AppStatus::Error);
+    }
+
+    #[test]
+    fn sanitize_asset_names() {
+        assert_eq!(sanitize_asset_filename("app.apk", 0), "0-app.apk");
+        assert_eq!(
+            sanitize_asset_filename("../../evil name.apk", 2),
+            "2-evil_name.apk"
+        );
+        assert_eq!(sanitize_asset_filename("...", 1), "1-asset.apk");
+        assert_eq!(
+            sanitize_asset_filename("app;rm -rf.apk", 0),
+            "0-app_rm_-rf.apk"
+        );
+    }
+
+    #[test]
+    fn brief_truncates() {
+        assert_eq!(brief("hello\nworld", 50), "hello world");
+        let s = brief(&"x".repeat(200), 20);
+        assert!(s.chars().count() <= 20);
+        assert!(s.ends_with('…'));
+    }
+
+    #[test]
+    fn rc_marker_helper_used_for_install_scripts() {
+        let (_, rc) = parse_rc_marker("Success\n__APKPM_RC=0\n");
+        assert_eq!(rc, Some(0));
+    }
+
+    fn plan_fixture(
+        release_version: &str,
+        installed: Option<(i64, &str)>,
+    ) -> (CatalogSet, Available, BTreeMap<String, InstalledStatus>) {
+        let app = catalog::App {
+            id: "a".into(),
+            name: "A".into(),
+            package: "com.example.a".into(),
+            repo: "o/r".into(),
+            source: catalog::Source::Github,
+            asset: vec!["a.apk".into()],
+            exclude: vec![],
+            channel: catalog::Channel::Stable,
+            version_regex: None,
+            cert_sha256: None,
+            splits: false,
+            enabled: true,
+        };
+        let builtin = catalog::Catalog {
+            schema: 1,
+            name: "t".into(),
+            apps: vec![app.clone()],
+        };
+        let set = CatalogSet {
+            builtin,
+            apps: vec![ResolvedApp {
+                app,
+                origin: "builtin".into(),
+            }],
+            warnings: vec![],
+            repo_names: vec!["builtin".into()],
+        };
+        let av = Available {
+            schema: 1,
+            updated_at: 1,
+            apps: BTreeMap::from([(
+                "a".to_string(),
+                AvailableApp {
+                    id: "a".into(),
+                    package: "com.example.a".into(),
+                    repo: "o/r".into(),
+                    origin: "builtin".into(),
+                    tag: format!("v{}", release_version),
+                    release_name: None,
+                    published_at: None,
+                    html_url: None,
+                    version: Some(release_version.to_string()),
+                    assets: vec![],
+                    selected: vec![crate::model::AssetInfo {
+                        name: "a.apk".into(),
+                        size: Some(10),
+                        url: "https://github.com/o/r/releases/download/v1/a.apk".into(),
+                        digest: None,
+                        api_url: None,
+                    }],
+                    fetched_at: 1,
+                    error: None,
+                },
+            )]),
+        };
+        let mut installed_map = BTreeMap::new();
+        if let Some((vc, vn)) = installed {
+            installed_map.insert(
+                "com.example.a".to_string(),
+                InstalledStatus {
+                    version_code: vc,
+                    version_name: Some(vn.to_string()),
+                },
+            );
+        }
+        (set, av, installed_map)
+    }
+
+    #[test]
+    fn plan_matches_by_versionname_wording_is_preliminary() {
+        // Equal versionName: skip, but never claim "already current".
+        let (set, av, inst) = plan_fixture("1.0.0", Some((100, "1.0.0")));
+        let plan = build_plan(
+            &set,
+            Some(&av),
+            &inst,
+            &TargetSpec::AllEnabled,
+            false,
+            false,
+            false,
+        );
+        let item = &plan.items[0];
+        let reason = item.skip_reason.as_deref().unwrap();
+        assert!(
+            reason.contains("versionName matches release; versionCode unknown until download"),
+            "{reason}"
+        );
+        assert!(!reason.contains("already current"), "{reason}");
+        assert!(item.action.is_none());
+
+        // Reinstall flag turns it into an action.
+        let plan = build_plan(
+            &set,
+            Some(&av),
+            &inst,
+            &TargetSpec::AllEnabled,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(plan.items[0].action, Some(ActionKind::Reinstall));
+
+        // Installed versionName newer: skip mentions versionName + unknown vc.
+        let (set, av, inst) = plan_fixture("1.0.0", Some((100, "2.0.0")));
+        let plan = build_plan(
+            &set,
+            Some(&av),
+            &inst,
+            &TargetSpec::AllEnabled,
+            false,
+            false,
+            false,
+        );
+        let reason = plan.items[0].skip_reason.as_deref().unwrap();
+        assert!(
+            reason.contains(
+                "installed versionName is newer than release; versionCode unknown until download"
+            ),
+            "{reason}"
+        );
+        assert!(!reason.contains("already current"), "{reason}");
+        // --allow-downgrade schedules the download; runtime decides by versionCode.
+        let plan = build_plan(
+            &set,
+            Some(&av),
+            &inst,
+            &TargetSpec::AllEnabled,
+            false,
+            true,
+            false,
+        );
+        assert_eq!(plan.items[0].action, Some(ActionKind::Downgrade));
+        let line = dry_run_line(&plan.items[0]).unwrap();
+        assert!(
+            line.contains("would downgrade a 2.0.0 -> v1.0.0 (preliminary"),
+            "{line}"
+        );
+
+        // Upgrade is marked preliminary as well.
+        let (set, av, inst) = plan_fixture("1.1.0", Some((100, "1.0.0")));
+        let plan = build_plan(
+            &set,
+            Some(&av),
+            &inst,
+            &TargetSpec::AllEnabled,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(plan.items[0].action, Some(ActionKind::Upgrade));
+        let line = dry_run_line(&plan.items[0]).unwrap();
+        assert!(
+            line.contains("would upgrade a 1.0.0 -> v1.1.0 (preliminary"),
+            "{line}"
+        );
+        assert!(
+            line.contains("versionCode verified after download"),
+            "{line}"
+        );
+
+        // Unknown versionName -> Verify, runtime decides by versionCode.
+        let (set, av, inst) = plan_fixture("1.1.0", Some((100, "nightly")));
+        let plan = build_plan(
+            &set,
+            Some(&av),
+            &inst,
+            &TargetSpec::AllEnabled,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(plan.items[0].action, Some(ActionKind::Verify));
+        let line = dry_run_line(&plan.items[0]).unwrap();
+        assert!(
+            line.contains("unknown version; will verify after download"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn dry_run_transaction_is_plain_even_on_color_tty() {
+        let base = std::env::temp_dir().join(format!(
+            "apkpm-dryrun-tty-test-{}-{}",
+            std::process::id(),
+            crate::util::random_hex(4)
+        ));
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        std::fs::write(
+            base.join("data/mock_device.json"),
+            r#"{"sdk":36,"abis":["arm64-v8a"],"packages":{}}"#,
+        )
+        .unwrap();
+        // Builtin catalog is empty: provide one external app so the plan is
+        // non-empty and exercises the dry-run path.
+        let catalog_path = base.join("catalog.json");
+        std::fs::write(
+            &catalog_path,
+            r#"{"schema":1,"name":"test","apps":[{"id":"a","name":"A","package":"com.example.a","repo":"o/r","asset":["a.apk"],"channel":"stable"}]}"#,
+        )
+        .unwrap();
+        let mut config = crate::config::Config::default();
+        config.repos.push(crate::config::RepoCfg {
+            name: "test".into(),
+            url: catalog_path.to_string_lossy().into_owned(),
+        });
+        let mut env = crate::context::Env::for_test(
+            base.join("home"),
+            base.join("data"),
+            base.join("config.json"),
+        );
+        env.backend_override = Some("mock".into());
+        let (ui, buf) = Ui::for_test(crate::ui::UiOpts {
+            tty: true,
+            color: true,
+            interactive: false,
+            width: 100,
+            ..crate::ui::UiOpts::plain()
+        });
+        let mut ctx = Ctx::new(env, config, ui);
+        let code =
+            run_transaction(&mut ctx, TargetSpec::AllEnabled, false, true, false, false).unwrap();
+        let out = buf.contents();
+        assert!(out.contains("Resolving apps..."), "{out:?}");
+        assert!(out.contains("Dry run: no changes made."), "{out:?}");
+        assert!(
+            !out.contains('\u{1b}'),
+            "dry-run on TTY must not contain ANSI: {out:?}"
+        );
+        assert!(!out.contains('\r'), "dry-run must not contain CR: {out:?}");
+        assert_eq!(code, 1, "no release cache yet -> resolution errors");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

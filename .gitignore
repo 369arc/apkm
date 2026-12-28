@@ -1,0 +1,8 @@
+/target
+*.apk
+*.apks
+*.xapk
+*.idsig
+*.tmp
+/scratch/
+/tmp/
