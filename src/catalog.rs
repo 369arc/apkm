@@ -918,19 +918,23 @@ mod tests {
     }
 
     #[test]
-    fn example_catalog_is_valid_with_shizuku_and_aurora() {
+    fn example_catalog_is_valid_with_clock_and_aurora() {
         let text = include_str!("../catalog/example.json");
         let cat = parse_catalog(text).unwrap();
         assert_eq!(cat.schema, 1);
+        assert_eq!(cat.name, "apkm example catalog");
         assert_eq!(cat.apps.len(), 2);
-        let shizuku = cat.apps.iter().find(|a| a.id == "shizuku").unwrap();
-        assert_eq!(shizuku.package, "moe.shizuku.privileged.api");
-        assert_eq!(shizuku.repo, "RikkaApps/Shizuku");
-        assert_eq!(shizuku.source, Source::Github);
-        assert_eq!(shizuku.asset, vec!["shizuku-*-release.apk".to_string()]);
+        let clock = cat.apps.iter().find(|a| a.id == "clock").unwrap();
+        assert_eq!(clock.name, "Clock");
+        assert_eq!(clock.package, "org.fossify.clock");
+        assert_eq!(clock.repo, "FossifyOrg/Clock");
+        assert_eq!(clock.source, Source::Github);
+        assert_eq!(clock.asset, vec!["clock-*-foss-release.apk".to_string()]);
+        assert!(clock.exclude.is_empty());
+        assert_eq!(clock.channel, Channel::Stable);
         assert_eq!(
-            shizuku.cert_sha256.as_deref(),
-            Some("268b5590e868fb08bae7e0ac413564cd1ff88f5ccff74af9dbd0dc918e30db30")
+            clock.cert_sha256.as_deref(),
+            Some("affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292")
         );
         let aurora = cat.apps.iter().find(|a| a.id == "aurora").unwrap();
         assert_eq!(aurora.package, "com.aurora.store");
@@ -948,7 +952,7 @@ mod tests {
             aurora.cert_sha256.as_deref(),
             Some("4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f")
         );
-        assert!(shizuku.validate().is_ok());
+        assert!(clock.validate().is_ok());
         assert!(aurora.validate().is_ok());
     }
 

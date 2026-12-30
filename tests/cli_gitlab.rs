@@ -14,18 +14,18 @@ fn has_url(logs: &[String], url: &str) -> bool {
 
 #[test]
 fn gitlab_aurora_style_update_etag_info_and_status() {
-    // Add the checked-in example catalog (Shizuku from GitHub + Aurora Store
-    // from GitLab) as an external repo, like a user would, then plug in the
-    // real Aurora release layout.
+    // Add the checked-in example catalog (Fossify Clock from GitHub + Aurora
+    // Store from GitLab) as an external repo, like a user would, then plug in
+    // the real Aurora release layout.
     let env = TestEnv::new();
     env.add_example_repo();
-    let shizuku_url =
-        "https://github.com/RikkaApps/Shizuku/releases/download/v1.0.0/shizuku-1-release.apk";
+    let clock_url =
+        "https://github.com/FossifyOrg/Clock/releases/download/v1.0.0/clock-1-foss-release.apk";
     env.write_latest(
-        "RikkaApps/Shizuku",
+        "FossifyOrg/Clock",
         "v1.0.0",
-        &[("shizuku-1-release.apk", 1234, shizuku_url, None)],
-        Some("\"shizuku-e1\""),
+        &[("clock-1-foss-release.apk", 1234, clock_url, None)],
+        Some("\"clock-e1\""),
     );
     let pin = "4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f";
     env.write_gl_project("AuroraOSS/AuroraStore", 6922885);
@@ -147,7 +147,7 @@ fn gitlab_aurora_style_update_etag_info_and_status() {
     let s = TestEnv::stdout(&out);
     assert!(
         s.lines()
-            .any(|l| l.starts_with("shizuku ") && l.contains("not-installed")),
+            .any(|l| l.starts_with("clock ") && l.contains("not-installed")),
         "{s}"
     );
 }

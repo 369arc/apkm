@@ -3,15 +3,15 @@
   "name": "apkm example catalog",
   "apps": [
     {
-      "id": "shizuku",
-      "name": "Shizuku",
-      "package": "moe.shizuku.privileged.api",
-      "repo": "RikkaApps/Shizuku",
-      "asset": ["shizuku-*-release.apk"],
+      "id": "clock",
+      "name": "Clock",
+      "package": "org.fossify.clock",
+      "repo": "FossifyOrg/Clock",
+      "asset": ["clock-*-foss-release.apk"],
       "exclude": [],
       "channel": "stable",
       "version_regex": "^[vV]?(\\d+(?:\\.\\d+)+)",
-      "cert_sha256": "268b5590e868fb08bae7e0ac413564cd1ff88f5ccff74af9dbd0dc918e30db30",
+      "cert_sha256": "affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292",
       "splits": false,
       "enabled": true
     },
