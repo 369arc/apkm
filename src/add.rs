@@ -1,4 +1,4 @@
-//! Helpers for `apkpm add`: repository target parsing, APK candidate
+//! Helpers for `apkm add`: repository target parsing, APK candidate
 //! filtering/ranking and asset glob derivation.
 
 use std::sync::OnceLock;
@@ -9,7 +9,7 @@ use regex::Regex;
 use crate::catalog::{self, Channel, Source};
 use crate::model::AssetInfo;
 
-/// Parsed `apkpm add` target: where the app comes from and an optional asset
+/// Parsed `apkm add` target: where the app comes from and an optional asset
 /// file name extracted from a direct release-asset URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddTarget {
@@ -142,7 +142,7 @@ fn parse_host_path(host: &str, path: &str, original: &str) -> Result<AddTarget> 
     }
 }
 
-/// Parse an `apkpm add` target.
+/// Parse an `apkm add` target.
 ///
 /// Accepted forms:
 /// * `owner/repo` (GitHub)

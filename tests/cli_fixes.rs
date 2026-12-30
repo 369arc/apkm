@@ -96,7 +96,7 @@ fn post_install_verification_failure_blocks_state() {
     // Backend reports Success, but the device claims a different versionCode.
     let out = s
         .env
-        .run_env(&["install", "testapp"], &[("APKPM_MOCK_REPORTED_VC", "9")]);
+        .run_env(&["install", "testapp"], &[("APKM_MOCK_REPORTED_VC", "9")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -304,7 +304,7 @@ fn dry_run_takes_no_lock_and_held_lock_blocks_only_real_upgrade() {
     let out = env.run(&["upgrade"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        TestEnv::stderr(&out).contains("another apkpm process"),
+        TestEnv::stderr(&out).contains("another apkm process"),
         "{}",
         TestEnv::stderr(&out)
     );
@@ -510,7 +510,7 @@ fn doctor_su_probe_requires_cmd_package_list_packages() {
 
     // su id works but `cmd package list packages` fails -> FAIL + backend fails.
     env.write_fake_su(false);
-    let out = env.run_env(&["doctor"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["doctor"], &[("APKM_BACKEND", "su")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -529,7 +529,7 @@ fn doctor_su_probe_requires_cmd_package_list_packages() {
 
     // Working su passes, and auto-detect selects su when rish/ghostlock are unavailable.
     env.write_fake_su(true);
-    let out = env.run_env(&["doctor"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["doctor"], &[("APKM_BACKEND", "su")]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -542,7 +542,7 @@ fn doctor_su_probe_requires_cmd_package_list_packages() {
         "{s}"
     );
     assert!(s.contains("[PASS] backend: su (configured)"), "{s}");
-    let out = env.run_env(&["doctor"], &[("APKPM_BACKEND", "auto")]);
+    let out = env.run_env(&["doctor"], &[("APKM_BACKEND", "auto")]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -553,7 +553,7 @@ fn doctor_su_probe_requires_cmd_package_list_packages() {
 
     // Auto-detect must not select su when the pm probe fails.
     env.write_fake_su(false);
-    let out = env.run_env(&["doctor"], &[("APKPM_BACKEND", "auto")]);
+    let out = env.run_env(&["doctor"], &[("APKM_BACKEND", "auto")]);
     assert_eq!(out.status.code(), Some(1));
     assert!(TestEnv::stdout(&out)
         .contains("[FAIL] backend: none available (tried ghostlock, su, shizuku)"));
@@ -607,7 +607,7 @@ fn uppercase_state_pin_and_backup_path_traversal() {
             "version_code": 9,
             "version_name": "0.9.0",
             "cert_sha256": cert_hex,
-            "created_at": apkpm::util::now_unix(),
+            "created_at": apkm::util::now_unix(),
             "files": ["base.apk"],
             "app_id": "testapp"
         })
@@ -624,7 +624,7 @@ fn uppercase_state_pin_and_backup_path_traversal() {
             "version_code": 8,
             "version_name": "0.8.0",
             "cert_sha256": cert_hex,
-            "created_at": apkpm::util::now_unix(),
+            "created_at": apkm::util::now_unix(),
             "files": ["../9/base.apk"],
             "app_id": "testapp"
         })

@@ -117,7 +117,7 @@ fn remove_local_installed_non_tty_leaves_installed_with_hint() {
         let s = TestEnv::stdout(&out);
         assert!(s.contains("Removed 'localapp' from local catalog."), "{s}");
         assert!(
-            s.contains("app left installed (use --uninstall or 'apkpm uninstall localapp')"),
+            s.contains("app left installed (use --uninstall or 'apkm uninstall localapp')"),
             "{s}"
         );
         assert!(!s.contains("Uninstalling"), "{s}");
@@ -199,7 +199,7 @@ p="${{p#\'}}"
 p="${{p%\'}}"
 cat "$p" >> '{log}'
 : > '{marker}'
-printf 'Success\n\n__APKPM_RC=0\n'
+printf 'Success\n\n__APKM_RC=0\n'
 "#,
         log = log.display(),
         marker = marker.display()
@@ -215,7 +215,7 @@ printf 'Success\n\n__APKPM_RC=0\n'
 
     let out = env.run_env(
         &["remove", "localapp", "--uninstall", "--keep-data"],
-        &[("APKPM_BACKEND", "su")],
+        &[("APKM_BACKEND", "su")],
     );
     assert_eq!(
         out.status.code(),
@@ -257,11 +257,11 @@ fn remove_uninstall_failure_exits_1_but_entry_is_removed() {
     );
     write_exec(
         &env.bin_dir.join("su"),
-        "#!/bin/sh\nprintf 'Success\\n\\n__APKPM_RC=1\\n'\nexit 0\n",
+        "#!/bin/sh\nprintf 'Success\\n\\n__APKM_RC=1\\n'\nexit 0\n",
     );
     let out = env.run_env(
         &["remove", "localapp", "--uninstall"],
-        &[("APKPM_BACKEND", "su")],
+        &[("APKM_BACKEND", "su")],
     );
     assert_eq!(out.status.code(), Some(1));
     let s = TestEnv::stdout(&out);
@@ -298,7 +298,7 @@ fn remove_external_repo_and_unknown_app_errors() {
     let err = TestEnv::stderr(&out);
     assert!(
         err.contains(
-            "'extapp' is provided by repository 'ext'; remove the repository with 'apkpm repo remove ext'"
+            "'extapp' is provided by repository 'ext'; remove the repository with 'apkm repo remove ext'"
         ),
         "{err}"
     );
@@ -309,7 +309,7 @@ fn remove_external_repo_and_unknown_app_errors() {
     let err = TestEnv::stderr(&out);
     assert!(err.contains("unknown app 'unknown-app'"), "{err}");
     assert!(
-        err.contains("use 'apkpm uninstall unknown-app' to uninstall an installed app"),
+        err.contains("use 'apkm uninstall unknown-app' to uninstall an installed app"),
         "{err}"
     );
 
@@ -317,7 +317,7 @@ fn remove_external_repo_and_unknown_app_errors() {
     let out = env.run(&["repo", "remove", "local"]);
     assert_eq!(out.status.code(), Some(1));
     let err = TestEnv::stderr(&out);
-    assert!(err.contains("apkpm remove <app>"), "{err}");
+    assert!(err.contains("apkm remove <app>"), "{err}");
     let cfg = env.write_repo_catalog("dummy", &catalog_json(&[]));
     let out = env.run(&["repo", "add", "local", cfg.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
@@ -441,9 +441,9 @@ fn uninstall_failure_exits_1() {
     );
     write_exec(
         &env.bin_dir.join("su"),
-        "#!/bin/sh\nprintf 'Failure [DELETE_FAILED_INTERNAL_ERROR]\\n\\n__APKPM_RC=1\\n'\nexit 0\n",
+        "#!/bin/sh\nprintf 'Failure [DELETE_FAILED_INTERNAL_ERROR]\\n\\n__APKM_RC=1\\n'\nexit 0\n",
     );
-    let out = env.run_env(&["uninstall", "localapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["uninstall", "localapp"], &[("APKM_BACKEND", "su")]);
     assert_eq!(out.status.code(), Some(1));
     let s = TestEnv::stdout(&out);
     assert!(s.contains("Uninstalling"), "{s}");
@@ -469,7 +469,7 @@ p="${{p#\'}}"
 p="${{p%\'}}"
 cat "$p" >> '{log}'
 : > '{marker}'
-printf 'Success\n\n__APKPM_RC=0\n'
+printf 'Success\n\n__APKM_RC=0\n'
 "#,
         log = log.display(),
         marker = marker.display()
@@ -519,7 +519,7 @@ fn uninstall_and_remove_data_handling_defaults_and_flags() {
             false,
         )]);
         let (log, marker) = setup_su_uninstall(&env, "com.example.localapp");
-        let out = env.run_env(args, &[("APKPM_BACKEND", "su")]);
+        let out = env.run_env(args, &[("APKM_BACKEND", "su")]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -633,7 +633,7 @@ fn remove_list_packages_failure_reports_entry_already_removed() {
         &env.bin_dir.join("pm"),
         "#!/bin/sh\necho 'pm service unavailable' >&2\nexit 1\n",
     );
-    let out = env.run_env(&["remove", "localapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["remove", "localapp"], &[("APKM_BACKEND", "su")]);
     assert_eq!(out.status.code(), Some(1));
     let err = TestEnv::stderr(&out);
     assert!(
@@ -693,7 +693,7 @@ fn repo_remove_local_legacy_config_entry_is_removed_without_touching_local_catal
     let out = env.run(&["repo", "remove", "local"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        TestEnv::stderr(&out).contains("apkpm remove <app>"),
+        TestEnv::stderr(&out).contains("apkm remove <app>"),
         "{}",
         TestEnv::stderr(&out)
     );

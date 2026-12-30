@@ -226,7 +226,7 @@ fn doctor_on_fakes_and_failure_modes() {
         TestEnv::stderr(&out)
     );
     let s = TestEnv::stdout(&out);
-    assert!(s.contains("[PASS] version: apkpm 0.2.0"), "{s}");
+    assert!(s.contains("[PASS] version: apkm 0.2.0"), "{s}");
     assert!(s.contains("[PASS] aapt2: "), "{s}");
     assert!(
         s.contains("Android Asset Packaging Tool (aapt) 2.19-fake"),
@@ -250,7 +250,7 @@ fn doctor_on_fakes_and_failure_modes() {
         "{s}"
     );
     assert!(
-        s.contains("No apps in catalog. Built-in catalog is empty; add your own: apkpm repo add <name> <file|https-url>"),
+        s.contains("No apps in catalog. Built-in catalog is empty; add your own: apkm repo add <name> <file|https-url>"),
         "{s}"
     );
     assert!(!s.contains('\u{1b}') && !s.contains('\r'));
@@ -269,7 +269,7 @@ fn doctor_on_fakes_and_failure_modes() {
     assert!(s.contains("(non-critical)"), "{s}");
 
     // Missing aapt2 is critical.
-    let out = env.run_env(&["doctor"], &[("APKPM_AAPT2", "/nonexistent/aapt2")]);
+    let out = env.run_env(&["doctor"], &[("APKM_AAPT2", "/nonexistent/aapt2")]);
     assert_eq!(out.status.code(), Some(1));
     let s = TestEnv::stdout(&out);
     assert!(s.contains("[FAIL] aapt2:"), "{s}");
@@ -278,7 +278,7 @@ fn doctor_on_fakes_and_failure_modes() {
         .any(|l| l.starts_with("[FAIL] aapt2:") && l.contains("non-critical")));
 
     // Auto backend with no rish/su -> critical backend failure.
-    let out = env.run_env(&["doctor"], &[("APKPM_BACKEND", "auto")]);
+    let out = env.run_env(&["doctor"], &[("APKM_BACKEND", "auto")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -335,7 +335,7 @@ fn quiet_version_usage_and_no_color() {
     let out = env.run(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(
-        TestEnv::stdout(&out).starts_with("apkpm 0.2.0"),
+        TestEnv::stdout(&out).starts_with("apkm 0.2.0"),
         "{}",
         TestEnv::stdout(&out)
     );
@@ -377,7 +377,7 @@ fn backup_fixture(
         "version_code": version_code,
         "version_name": format!("0.{}.0", version_code),
         "cert_sha256": cert_hex,
-        "created_at": apkpm::util::now_unix(),
+        "created_at": apkm::util::now_unix(),
         "files": ["base.apk"],
         "app_id": "testapp"
     });
@@ -456,7 +456,7 @@ fn rollback_and_uninstall_on_mock() {
     assert_eq!(out.status.code(), Some(1));
     let err = TestEnv::stderr(&out);
     assert!(
-        err.contains("provided by repository 'extra'") && err.contains("apkpm repo remove extra"),
+        err.contains("provided by repository 'extra'") && err.contains("apkm repo remove extra"),
         "{err}"
     );
 

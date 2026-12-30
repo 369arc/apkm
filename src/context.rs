@@ -40,43 +40,43 @@ impl Env {
         let home = env_nonempty("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| anyhow!("HOME is not set"))?;
-        let data_dir = if let Some(d) = env_nonempty("APKPM_HOME") {
+        let data_dir = if let Some(d) = env_nonempty("APKM_HOME") {
             PathBuf::from(d)
         } else if let Some(x) = env_nonempty("XDG_DATA_HOME") {
-            PathBuf::from(x).join("apkpm")
+            PathBuf::from(x).join("apkm")
         } else {
-            home.join(".local/share/apkpm")
+            home.join(".local/share/apkm")
         };
-        let config_path = if let Some(c) = env_nonempty("APKPM_CONFIG") {
+        let config_path = if let Some(c) = env_nonempty("APKM_CONFIG") {
             PathBuf::from(c)
         } else if let Some(x) = env_nonempty("XDG_CONFIG_HOME") {
-            PathBuf::from(x).join("apkpm/config.json")
+            PathBuf::from(x).join("apkm/config.json")
         } else {
-            home.join(".config/apkpm/config.json")
+            home.join(".config/apkm/config.json")
         };
-        let api_base = env_nonempty("APKPM_GITHUB_API")
+        let api_base = env_nonempty("APKM_GITHUB_API")
             .unwrap_or_else(|| "https://api.github.com".to_string())
             .trim_end_matches('/')
             .to_string();
-        let curl_bin = env_nonempty("APKPM_CURL").unwrap_or_else(|| "curl".to_string());
-        let no_backoff = env_nonempty("APKPM_NO_BACKOFF")
+        let curl_bin = env_nonempty("APKM_CURL").unwrap_or_else(|| "curl".to_string());
+        let no_backoff = env_nonempty("APKM_NO_BACKOFF")
             .map(|v| v != "0")
             .unwrap_or(false)
-            || env_nonempty("APKPM_BACKOFF")
+            || env_nonempty("APKM_BACKOFF")
                 .map(|v| v == "0")
                 .unwrap_or(false);
-        let aapt2_override = env_nonempty("APKPM_AAPT2");
-        let backend_override = env_nonempty("APKPM_BACKEND");
+        let aapt2_override = env_nonempty("APKM_AAPT2");
+        let backend_override = env_nonempty("APKM_BACKEND");
         let external_storage = env_nonempty("EXTERNAL_STORAGE");
         let path_env = std::env::var("PATH").unwrap_or_default();
         let github_token_env = env_nonempty("GITHUB_TOKEN").or_else(|| env_nonempty("GH_TOKEN"));
         let gitlab_token_env = env_nonempty("GITLAB_TOKEN");
-        let gitlab_api_override = env_nonempty("APKPM_GITLAB_API");
-        let gitlab_host_override = match env_nonempty("APKPM_GITLAB_HOST") {
+        let gitlab_api_override = env_nonempty("APKM_GITLAB_API");
+        let gitlab_host_override = match env_nonempty("APKM_GITLAB_HOST") {
             Some(raw) => {
                 let host = crate::config::normalize_hostname(&raw).ok_or_else(|| {
                     anyhow!(
-                        "invalid APKPM_GITLAB_HOST '{}' (expected a bare hostname like gitlab.com: DNS labels only, no scheme/port/path)",
+                        "invalid APKM_GITLAB_HOST '{}' (expected a bare hostname like gitlab.com: DNS labels only, no scheme/port/path)",
                         raw
                     )
                 })?;
@@ -151,7 +151,7 @@ impl Env {
         self.data_dir.join("run")
     }
     pub fn log_path(&self) -> PathBuf {
-        self.data_dir.join("logs/apkpm.log")
+        self.data_dir.join("logs/apkm.log")
     }
     pub fn lock_path(&self) -> PathBuf {
         self.data_dir.join("lock")
@@ -221,7 +221,7 @@ impl Ctx {
         out
     }
 
-    /// Effective GitLab host (env `APKPM_GITLAB_HOST` overrides config). Both
+    /// Effective GitLab host (env `APKM_GITLAB_HOST` overrides config). Both
     /// sources are validated by [`crate::config::normalize_hostname`] on load;
     /// an invalid env override is a hard error in `Env::from_process`.
     pub fn gitlab_host(&self) -> String {
@@ -234,7 +234,7 @@ impl Ctx {
             .unwrap_or_else(|| crate::config::DEFAULT_GITLAB_HOST.to_string())
     }
 
-    /// Effective GitLab API base (env `APKPM_GITLAB_API` or
+    /// Effective GitLab API base (env `APKM_GITLAB_API` or
     /// `https://<gitlab_host>/api/v4`).
     pub fn gitlab_api_base(&self) -> String {
         match &self.env.gitlab_api_override {
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn redacts_token_in_logs_and_messages() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-ctx-test-{}-{}",
+            "apkm-ctx-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

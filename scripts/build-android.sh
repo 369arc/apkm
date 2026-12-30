@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build apkpm for aarch64 Android (Termux) using the Android NDK.
+# Build apkm for aarch64 Android (Termux) using the Android NDK.
 #
 # NDK lookup order:
 #   1. $ANDROID_NDK_HOME
@@ -65,10 +65,10 @@ export AR_aarch64_linux_android="$AR"
 export RANLIB_aarch64_linux_android="$RANLIB"
 
 # Strip local build paths from the binary (keep any user-provided RUSTFLAGS).
-REMAP_FLAGS="--remap-path-prefix=$PWD=/apkpm --remap-path-prefix=${HOME:-/root}=/build"
+REMAP_FLAGS="--remap-path-prefix=$PWD=/apkm --remap-path-prefix=${HOME:-/root}=/build"
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$REMAP_FLAGS"
 
 echo "==> NDK: $NDK"
 echo "==> CC:  $CC"
 cargo build --target "$TARGET" --release --locked "$@"
-echo "built: target/$TARGET/release/apkpm"
+echo "built: target/$TARGET/release/apkm"

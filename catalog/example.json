@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "apkpm example catalog",
+  "name": "apkm example catalog",
   "apps": [
     {
       "id": "shizuku",

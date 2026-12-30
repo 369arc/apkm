@@ -96,7 +96,7 @@ fn add_happy_path_creates_local_catalog_and_check_works() {
         s.contains("Installed: not installed (fresh install)"),
         "{s}"
     );
-    assert!(s.contains("next: apkpm install shizuku"), "{s}");
+    assert!(s.contains("next: apkm install shizuku"), "{s}");
 
     // Local catalog: schema 1, mode 0600, expected entry.
     let local_path = env.data.join("local-catalog.json");
@@ -209,7 +209,7 @@ fn add_quiet_prints_only_the_summary() {
     );
     let s = TestEnv::stdout(&out);
     assert!(s.contains("Added app 'shizuku' in local catalog."), "{s}");
-    assert!(s.contains("next: apkpm install shizuku"), "{s}");
+    assert!(s.contains("next: apkm install shizuku"), "{s}");
     assert!(!s.contains("Fetching release"), "{s}");
     assert!(!s.contains("Downloading"), "{s}");
     assert!(!s.contains("Verifying"), "{s}");
@@ -226,7 +226,7 @@ fn add_installed_same_cert_current_upgrade_and_downgrade() {
     assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
     let s = TestEnv::stdout(&out);
     assert!(s.contains("Installed: current (versionCode 1086)"), "{s}");
-    assert!(s.contains("next: apkpm install shizuku"), "{s}");
+    assert!(s.contains("next: apkm install shizuku"), "{s}");
 
     // Upgrade.
     let env = TestEnv::new();
@@ -239,7 +239,7 @@ fn add_installed_same_cert_current_upgrade_and_downgrade() {
         s.contains("Installed: upgrade (versionCode 1000 -> 1086)"),
         "{s}"
     );
-    assert!(s.contains("next: apkpm upgrade shizuku"), "{s}");
+    assert!(s.contains("next: apkm upgrade shizuku"), "{s}");
 
     // Downgrade (allowed to add; install needs --allow-downgrade).
     let env = TestEnv::new();
@@ -253,7 +253,7 @@ fn add_installed_same_cert_current_upgrade_and_downgrade() {
         "{s}"
     );
     assert!(s.contains("--allow-downgrade"), "{s}");
-    assert!(s.contains("next: apkpm install shizuku"), "{s}");
+    assert!(s.contains("next: apkm install shizuku"), "{s}");
 }
 
 #[test]
@@ -289,12 +289,12 @@ fn add_installed_different_cert_requires_force() {
     assert!(s.contains("SIGNATURE_MISMATCH"), "{s}");
     assert!(
         s.contains(
-            "next: reinstall shizuku manually from the new signer, then apkpm install shizuku"
+            "next: reinstall shizuku manually from the new signer, then apkm install shizuku"
         ),
         "{s}"
     );
     assert!(
-        !s.contains("next: apkpm install shizuku"),
+        !s.contains("next: apkm install shizuku"),
         "cert mismatch must not suggest plain install: {s}"
     );
     let local = env.read_local_catalog();

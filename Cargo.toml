@@ -1,23 +1,23 @@
 [package]
-name = "apkpm"
+name = "apkm"
 version = "0.2.0"
 edition = "2021"
 description = "APK Package Manager for Android/Termux"
 license = "MIT"
 authors = ["369arc"]
-repository = "https://github.com/369arc/apkpm"
-homepage = "https://github.com/369arc/apkpm"
+repository = "https://github.com/369arc/apkm"
+homepage = "https://github.com/369arc/apkm"
 readme = "README.md"
 keywords = ["android", "apk", "termux", "package-manager", "rust"]
 categories = ["command-line-utilities"]
-default-run = "apkpm"
+default-run = "apkm"
 
 [lib]
-name = "apkpm"
+name = "apkm"
 path = "src/lib.rs"
 
 [[bin]]
-name = "apkpm"
+name = "apkm"
 path = "src/main.rs"
 
 [dependencies]

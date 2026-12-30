@@ -287,7 +287,7 @@ mod tests {
         // Executing a script that is still open for writing returns ETXTBSY on
         // Linux; the narrow retry succeeds once the writer closes the file.
         let dir = std::env::temp_dir().join(format!(
-            "apkpm-proc-etxtbsy-{}-{}",
+            "apkm-proc-etxtbsy-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn non_etxtbsy_spawn_errors_are_not_retried() {
         let start = Instant::now();
-        let mut cmd = Command::new("/nonexistent/apkpm-no-such-binary");
+        let mut cmd = Command::new("/nonexistent/apkm-no-such-binary");
         let err = spawn_retrying(&mut cmd).unwrap_err();
         assert!(!is_etxtbsy(&err));
         assert!(start.elapsed() < Duration::from_millis(100));

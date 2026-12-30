@@ -5,11 +5,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use apkpm::apk::run_aapt2_badging;
-use apkpm::config::Config;
-use apkpm::context::{Ctx, Env};
-use apkpm::signing;
-use apkpm::ui::{Ui, UiOpts};
+use apkm::apk::run_aapt2_badging;
+use apkm::config::Config;
+use apkm::context::{Ctx, Env};
+use apkm::signing;
+use apkm::ui::{Ui, UiOpts};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         }
     };
     // Keep data/config paths away from the real user directories.
-    let tmp = std::env::temp_dir().join(format!("apkpm-cert-example-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("apkm-cert-example-{}", std::process::id()));
     env.data_dir = tmp.join("data");
     env.config_path = tmp.join("config.json");
     let ctx = Ctx::new(

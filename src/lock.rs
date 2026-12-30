@@ -12,7 +12,7 @@ pub struct FileLock {
 
 impl FileLock {
     /// Try to take an exclusive non-blocking lock. Fails with a clear message
-    /// when another apkpm process holds it.
+    /// when another apkm process holds it.
     pub fn acquire(path: &Path) -> Result<FileLock> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -30,7 +30,7 @@ impl FileLock {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
                 bail!(
-                    "another apkpm process is running (lock {} is held)",
+                    "another apkm process is running (lock {} is held)",
                     path.display()
                 );
             }
@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn exclusive_lock_blocks_second_holder_and_releases() {
         let dir = std::env::temp_dir().join(format!(
-            "apkpm-lock-test-{}-{}",
+            "apkm-lock-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));
@@ -64,7 +64,7 @@ mod tests {
         let second = FileLock::acquire(&path);
         assert!(second.is_err());
         let msg = format!("{:#}", second.err().unwrap());
-        assert!(msg.contains("another apkpm process"), "{msg}");
+        assert!(msg.contains("another apkm process"), "{msg}");
         drop(first);
         let third = FileLock::acquire(&path).unwrap();
         drop(third);

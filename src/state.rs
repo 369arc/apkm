@@ -63,7 +63,7 @@ pub fn load_available(ctx: &Ctx) -> Result<Option<Available>> {
 pub fn load_available_required(ctx: &Ctx) -> Result<Available> {
     load_available(ctx)?.ok_or_else(|| {
         anyhow!(
-            "no release cache found ({}); run `apkpm update` first",
+            "no release cache found ({}); run `apkm update` first",
             ctx.env.available_path().display()
         )
     })
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn state_roundtrip_and_schema() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-state-test-{}-{}",
+            "apkm-state-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn available_missing_vs_present() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-avail-test-{}-{}",
+            "apkm-avail-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));
@@ -389,7 +389,7 @@ mod tests {
         let ctx = Ctx::new(env, crate::config::Config::default(), ui);
         assert!(load_available(&ctx).unwrap().is_none());
         let msg = format!("{:#}", load_available_required(&ctx).unwrap_err());
-        assert!(msg.contains("apkpm update"), "{msg}");
+        assert!(msg.contains("apkm update"), "{msg}");
         let av = Available::default();
         save_available(&ctx, &av).unwrap();
         assert!(load_available_required(&ctx).is_ok());
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn release_cache_roundtrip() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-rc-test-{}-{}",
+            "apkm-rc-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

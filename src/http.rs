@@ -161,7 +161,7 @@ fn url_authority(url: &str) -> Option<&str> {
 
 fn build_curl_config(headers: &[(String, String)], etag: Option<&str>) -> String {
     let mut lines = vec![format!(
-        "header = \"User-Agent: apkpm/{}\"",
+        "header = \"User-Agent: apkm/{}\"",
         curl_config_quote(CRATE_VERSION)
     )];
     for (k, v) in headers {
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn download_error_closes_tty_progress_cleanly() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-http-dl-test-{}-{}",
+            "apkm-http-dl-test-{}-{}",
             std::process::id(),
             random_hex(4)
         ));
@@ -1041,7 +1041,7 @@ mod tests {
         body: &[u8],
     ) -> (Result<DownloadOutput>, String, bool, String) {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-http-chain-{}-{}",
+            "apkm-http-chain-{}-{}",
             std::process::id(),
             random_hex(5)
         ));
@@ -1155,7 +1155,7 @@ mod tests {
     #[test]
     fn api_request_never_follows_redirects_and_reports_host_only() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-http-api-302-{}-{}",
+            "apkm-http-api-302-{}-{}",
             std::process::id(),
             random_hex(5)
         ));
@@ -1295,7 +1295,7 @@ mod tests {
     #[test]
     fn api_request_multiple_location_headers_reports_first_host() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-http-api-multi-loc-{}-{}",
+            "apkm-http-api-multi-loc-{}-{}",
             std::process::id(),
             random_hex(5)
         ));

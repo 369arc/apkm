@@ -1,6 +1,6 @@
 //! Signing-certificate policy: installed certificate, catalog pin and state
 //! pin checks. Full cryptographic signature verification is done by Android
-//! at install time; apkpm pins and compares the signer certificate identity.
+//! at install time; apkm pins and compares the signer certificate identity.
 
 /// Normalize a certificate pin / fingerprint: trim whitespace and lowercase hex.
 /// Returns `None` for empty strings.
@@ -65,7 +65,7 @@ pub fn check_signature_policy(
         if inst != new {
             return Err(format!(
                 "SIGNATURE_MISMATCH: installed certificate {} differs from release certificate {}; \
-                 updating is not possible without reinstalling the app manually (apkpm will not uninstall it)",
+                 updating is not possible without reinstalling the app manually (apkm will not uninstall it)",
                 inst, new
             ));
         }

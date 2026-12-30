@@ -83,7 +83,7 @@ fn install_reinstall_upgrade_downgrade_and_signature_mismatch() {
     assert_eq!(out.status.code(), Some(0));
     let txt = TestEnv::stdout(&out);
     assert!(
-        txt.contains("skip testapp: not installed (use apkpm install testapp)"),
+        txt.contains("skip testapp: not installed (use apkm install testapp)"),
         "{txt}"
     );
     assert!(txt.contains("Dry run: no changes made."), "{txt}");

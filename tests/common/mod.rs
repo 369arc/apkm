@@ -19,10 +19,10 @@ fn unique_root() -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!(
-        "apkpm-it-{}-{}-{}",
+        "apkm-it-{}-{}-{}",
         std::process::id(),
         nanos,
-        apkpm::util::random_hex(3)
+        apkm::util::random_hex(3)
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -34,7 +34,7 @@ pub fn write_exec(path: &Path, content: &str) {
 }
 
 const FAKE_CURL: &str = r#"#!/bin/sh
-# fake curl for apkpm tests. Intercepts api.github.com, /api/v4/ (GitLab) and
+# fake curl for apkm tests. Intercepts api.github.com, /api/v4/ (GitLab) and
 # github.com/gitlab.com downloads.
 FAKE_DIR="${FAKE_CURL_DIR:?}"
 orig_args="$*"
@@ -287,16 +287,16 @@ impl TestEnv {
     }
 
     pub fn base_env(&self) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_apkpm"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_apkm"));
         cmd.env_clear()
             .env("HOME", &self.home)
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin_dir.display()))
-            .env("APKPM_HOME", &self.data)
-            .env("APKPM_CONFIG", &self.config)
-            .env("APKPM_CURL", &self.curl_bin)
-            .env("APKPM_AAPT2", &self.aapt2_bin)
-            .env("APKPM_BACKEND", "mock")
-            .env("APKPM_NO_BACKOFF", "1")
+            .env("APKM_HOME", &self.data)
+            .env("APKM_CONFIG", &self.config)
+            .env("APKM_CURL", &self.curl_bin)
+            .env("APKM_AAPT2", &self.aapt2_bin)
+            .env("APKM_BACKEND", "mock")
+            .env("APKM_NO_BACKOFF", "1")
             .env("FAKE_CURL_DIR", &self.curl_dir)
             .env("FAKE_AAPT2_DIR", &self.aapt2_dir)
             .env("TERM", "dumb");
@@ -313,7 +313,7 @@ impl TestEnv {
         for (k, v) in envs {
             cmd.env(k, v);
         }
-        cmd.output().expect("spawn apkpm")
+        cmd.output().expect("spawn apkm")
     }
 
     pub fn stdout(out: &Output) -> String {
@@ -399,7 +399,7 @@ impl TestEnv {
     }
 
     pub fn write_gl_project(&self, repo: &str, project_id: u64) {
-        let enc = apkpm::gitlab::urlencode_path(repo);
+        let enc = apkm::gitlab::urlencode_path(repo);
         let key = format!("projects_{}", enc);
         let body = serde_json::json!({
             "id": project_id,
@@ -416,7 +416,7 @@ impl TestEnv {
         releases: &[serde_json::Value],
         etag: Option<&str>,
     ) {
-        let enc = apkpm::gitlab::urlencode_path(repo);
+        let enc = apkm::gitlab::urlencode_path(repo);
         let key = format!("projects_{}_releases", enc);
         let body = serde_json::to_string(releases).unwrap();
         self.write_gl_raw(&key, 200, &[], &body, etag);
@@ -426,9 +426,9 @@ impl TestEnv {
     /// succeeds only when `pm_ok` is true.
     pub fn write_fake_su(&self, pm_ok: bool) {
         let pm_body = if pm_ok {
-            "printf 'package:com.example.one\\n\\n__APKPM_RC=0\\n'"
+            "printf 'package:com.example.one\\n\\n__APKM_RC=0\\n'"
         } else {
-            "printf 'Error: cannot find service: package\\n\\n__APKPM_RC=1\\n'"
+            "printf 'Error: cannot find service: package\\n\\n__APKM_RC=1\\n'"
         };
         let script = format!(
             r#"#!/bin/sh
@@ -904,7 +904,7 @@ fn signing_block(pairs: &[(u32, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&body);
     out.extend_from_slice(&size.to_le_bytes());
-    out.extend_from_slice(apkpm::signing::SIG_BLOCK_MAGIC);
+    out.extend_from_slice(apkm::signing::SIG_BLOCK_MAGIC);
     out
 }
 
@@ -979,12 +979,12 @@ pub fn make_apk(cert: &[u8], scheme: &str) -> Vec<u8> {
         }
         scheme => {
             let block = match scheme {
-                "v2" => signing_block(&[(apkpm::signing::ID_V2, scheme_value(cert, false))]),
-                "v3" => signing_block(&[(apkpm::signing::ID_V3, scheme_value(cert, true))]),
-                "v31" => signing_block(&[(apkpm::signing::ID_V31, scheme_value(cert, true))]),
+                "v2" => signing_block(&[(apkm::signing::ID_V2, scheme_value(cert, false))]),
+                "v3" => signing_block(&[(apkm::signing::ID_V3, scheme_value(cert, true))]),
+                "v31" => signing_block(&[(apkm::signing::ID_V31, scheme_value(cert, true))]),
                 other => panic!("unknown scheme {}", other),
             };
-            let eocd = apkpm::signing::find_eocd(&bytes).expect("eocd");
+            let eocd = apkm::signing::find_eocd(&bytes).expect("eocd");
             let cd_offset =
                 u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
             let mut new_bytes = Vec::new();

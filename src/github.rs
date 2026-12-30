@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn rate_limit_error_message() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-gh-test-{}-{}",
+            "apkm-gh-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

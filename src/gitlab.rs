@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn gl_error_messages() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-gl-err-test-{}-{}",
+            "apkm-gl-err-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

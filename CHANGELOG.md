@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `apkpm add <owner/repo|url>`: fetch the latest GitHub/GitLab release, filter
+- `apkm add <owner/repo|url>`: fetch the latest GitHub/GitLab release, filter
   and rank APK assets for the device ABI, select one (interactive numbered menu
   on a TTY, `--asset`, or `-y` for the top-ranked), download and verify it
   (digest/size, `aapt2` package/versionCode/minSdk/ABI, signing certificate),
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `local (user)` in `repo list` and counted by `doctor`. `repo add local` is
   rejected; `repo remove local` only removes a legacy config entry named
   `local` (and its cache) without touching `local-catalog.json`.
-- `apkpm uninstall APP [--keep-data | --delete-data] [-y]`: uninstall-only
+- `apkm uninstall APP [--keep-data | --delete-data] [-y]`: uninstall-only
   command (catalog id/package, or raw package name in a TTY/with `-y`),
   verifying removal and leaving catalogs and state pins untouched. Default is
   to keep app data (`-k`); `--keep-data`/`--delete-data` conflict (clap exit 2).
@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `apkpm remove APP [--uninstall] [--keep-data | --delete-data] [--yes]` is now
+- `apkm remove APP [--uninstall] [--keep-data | --delete-data] [--yes]` is now
   the reverse of `add`: it removes the entry from the local catalog and, if the
   package is installed, asks on a TTY whether to uninstall it (`--uninstall`
   does so without asking; `-y` accepts the default No). `--delete-data` requires
@@ -52,7 +52,7 @@ Initial release.
 - CLI commands: `update`, `check`, `list`, `info`, `upgrade`, `install`,
   `remove`, `rollback`, `repo add/list/remove`, `doctor`.
 - Built-in catalog ships empty (clean start; `check`/`list`/`update` explain how
-  to add a catalog). External catalog repositories via `apkpm repo add`
+  to add a catalog). External catalog repositories via `apkm repo add`
   (`https://`, `file://` URLs or local paths, duplicate handling), plus a sample
   catalog (`catalog/example.json`) with GitHub and GitLab entries.
 - GitHub Releases and GitLab Releases providers with ETag/304 caching,

@@ -26,7 +26,7 @@ use crate::util::{format_size, iso8601, make_temp_dir, now_unix};
 use crate::version::{cmp_numeric, parse_numeric_version};
 
 pub const EMPTY_CATALOG_HINT: &str =
-    "No apps in catalog. Built-in catalog is empty; add your own: apkpm repo add <name> <file|https-url>";
+    "No apps in catalog. Built-in catalog is empty; add your own: apkm repo add <name> <file|https-url>";
 
 fn brief(s: &str, max: usize) -> String {
     let one: String = s
@@ -590,7 +590,7 @@ pub fn cmd_info(ctx: &mut Ctx, app_arg: &str) -> Result<u8> {
             ));
         }
         _ => {
-            lines.push("Available:      no cached release data (run apkpm update)".to_string());
+            lines.push("Available:      no cached release data (run apkm update)".to_string());
         }
     }
     let cp = app.normalized_cert();
@@ -720,12 +720,12 @@ fn build_plan(
             error: None,
         };
         if av.is_none() {
-            item.error = Some("no release cache found (run apkpm update)".to_string());
+            item.error = Some("no release cache found (run apkm update)".to_string());
             items.push(item);
             continue;
         }
         let Some(e) = entry.as_ref() else {
-            item.error = Some("no cached release data for this app (run apkpm update)".to_string());
+            item.error = Some("no cached release data for this app (run apkm update)".to_string());
             items.push(item);
             continue;
         };
@@ -735,7 +735,7 @@ fn build_plan(
             continue;
         }
         if e.selected.is_empty() {
-            item.error = Some("no selected assets in cache (run apkpm update)".to_string());
+            item.error = Some("no selected assets in cache (run apkm update)".to_string());
             items.push(item);
             continue;
         }
@@ -772,7 +772,7 @@ fn build_plan(
             item.action = Some(ActionKind::Install);
         } else {
             item.skip_reason = Some(format!(
-                "not installed (use apkpm install {})",
+                "not installed (use apkm install {})",
                 item.app.app.id
             ));
         }
@@ -1465,7 +1465,7 @@ fn cmd_add_inner(
     let selected = choose_release_asset(ctx, target, &release, &device, opts.asset)?;
     if !selected.name.to_ascii_lowercase().ends_with(".apk") {
         bail!(
-            "selected asset '{}' is not an .apk file (split APK sets/archives are not supported by `apkpm add`)",
+            "selected asset '{}' is not an .apk file (split APK sets/archives are not supported by `apkm add`)",
             selected.name
         );
     }
@@ -1531,7 +1531,7 @@ fn cmd_add_inner(
         .with_context(|| format!("read APK badging for '{}'", selected.name))?;
     if let Some(split) = &badging.split {
         bail!(
-            "selected APK '{}' is a split APK (split='{}'), not a base APK; split APK sets are not supported by `apkpm add`",
+            "selected APK '{}' is a split APK (split='{}'), not a base APK; split APK sets are not supported by `apkm add`",
             selected.name,
             split
         );
@@ -1850,19 +1850,19 @@ fn cmd_add_inner(
     ctx.ui.data(&format!("  Installed: {}", status_line));
     let next = if cert_mismatch {
         format!(
-            "next: reinstall {} manually from the new signer, then apkpm install {}",
+            "next: reinstall {} manually from the new signer, then apkm install {}",
             app.id, app.id
         )
     } else {
         match (installed, same_cert, installed_vc) {
             (true, true, Some(vc)) if badging.version_code > vc => {
-                format!("next: apkpm upgrade {}", app.id)
+                format!("next: apkm upgrade {}", app.id)
             }
             (true, true, Some(vc)) if badging.version_code < vc => {
-                format!("next: apkpm install {} --allow-downgrade", app.id)
+                format!("next: apkm install {} --allow-downgrade", app.id)
             }
-            (true, true, Some(_)) => format!("next: apkpm install {} --reinstall", app.id),
-            _ => format!("next: apkpm install {}", app.id),
+            (true, true, Some(_)) => format!("next: apkm install {} --reinstall", app.id),
+            _ => format!("next: apkm install {}", app.id),
         }
     };
     ctx.ui.data(&next);
@@ -2130,7 +2130,7 @@ fn remove_not_local(ctx: &mut Ctx, app_arg: &str) -> Result<u8> {
     if let Some(r) = set.find(app_arg) {
         if r.origin != catalog::LOCAL_REPO_NAME && r.origin != catalog::BUILTIN_REPO_NAME {
             bail!(
-                "'{}' is provided by repository '{}'; remove the repository with 'apkpm repo remove {}'",
+                "'{}' is provided by repository '{}'; remove the repository with 'apkm repo remove {}'",
                 r.app.id,
                 r.origin,
                 r.origin
@@ -2144,7 +2144,7 @@ fn remove_not_local(ctx: &mut Ctx, app_arg: &str) -> Result<u8> {
         }
     }
     bail!(
-        "unknown app '{}' (not found in the local catalog); use 'apkpm uninstall {}' to uninstall an installed app",
+        "unknown app '{}' (not found in the local catalog); use 'apkm uninstall {}' to uninstall an installed app",
         app_arg,
         app_arg
     );
@@ -2277,7 +2277,7 @@ pub fn cmd_remove(
         ctx.ui
             .data(&format!("Removed '{}' from local catalog.", removed.id));
         ctx.ui.data(&format!(
-            "app left installed (use --uninstall or 'apkpm uninstall {}')",
+            "app left installed (use --uninstall or 'apkm uninstall {}')",
             removed.id
         ));
         ctx.log(&format!(
@@ -2588,7 +2588,7 @@ pub fn cmd_repo_add(ctx: &mut Ctx, name: &str, source: &str) -> Result<u8> {
     }
     if name == catalog::LOCAL_REPO_NAME {
         bail!(
-            "'local' is reserved for the local catalog; use `apkpm add <owner/repo|url>` to add apps or choose another repository name"
+            "'local' is reserved for the local catalog; use `apkm add <owner/repo|url>` to add apps or choose another repository name"
         );
     }
     if !catalog::id_regex().is_match(name) {
@@ -2761,7 +2761,7 @@ pub fn cmd_repo_remove(ctx: &mut Ctx, name: &str) -> Result<u8> {
             return Ok(0);
         }
         bail!(
-            "cannot remove the local catalog with `apkpm repo remove`; use `apkpm remove <app>` to remove an app from it"
+            "cannot remove the local catalog with `apkm repo remove`; use `apkm remove <app>` to remove an app from it"
         );
     }
     if !catalog::id_regex().is_match(name) {
@@ -2825,7 +2825,7 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
         &mut ctx.ui,
         true,
         "version",
-        &format!("apkpm {}", env!("CARGO_PKG_VERSION")),
+        &format!("apkm {}", env!("CARGO_PKG_VERSION")),
         false,
     );
 
@@ -2833,7 +2833,7 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
     match ctx.aapt2() {
         None => {
             let detail =
-                "aapt2 not found in PATH (install the Termux aapt2 package or set APKPM_AAPT2)";
+                "aapt2 not found in PATH (install the Termux aapt2 package or set APKM_AAPT2)";
             if !dline(&mut ctx.ui, false, "aapt2", detail, true) {
                 critical += 1;
             }
@@ -3247,7 +3247,7 @@ mod tests {
 
     #[test]
     fn rc_marker_helper_used_for_install_scripts() {
-        let (_, rc) = parse_rc_marker("Success\n__APKPM_RC=0\n");
+        let (_, rc) = parse_rc_marker("Success\n__APKM_RC=0\n");
         assert_eq!(rc, Some(0));
     }
 
@@ -3439,7 +3439,7 @@ mod tests {
     #[test]
     fn dry_run_transaction_is_plain_even_on_color_tty() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-dryrun-tty-test-{}-{}",
+            "apkm-dryrun-tty-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));
@@ -3621,7 +3621,7 @@ mod tests {
     #[test]
     fn signature_mismatch_warning_logs_unreadable_installed_cert() {
         let base = std::env::temp_dir().join(format!(
-            "apkpm-signature-log-test-{}-{}",
+            "apkm-signature-log-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

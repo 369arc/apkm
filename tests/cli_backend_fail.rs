@@ -111,9 +111,9 @@ cmd="$2"
 printf '%s\n===\n' "$cmd" >> '{log}'
 case "$cmd" in
   *ghostlock-root*)
-    printf 'STAGED 1\n\n__APKPM_RC=0\n' ;;
+    printf 'STAGED 1\n\n__APKM_RC=0\n' ;;
   *"rm -rf"*)
-    printf '\n__APKPM_RC=0\n' ;;
+    printf '\n__APKM_RC=0\n' ;;
   *"cmd package uninstall"*)
     cat '{uninst}' ;;
   *)
@@ -162,7 +162,7 @@ fn staging_dirs_left(env: &TestEnv) -> usize {
     match fs::read_dir(&root) {
         Ok(rd) => rd
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("apkpm-stage-"))
+            .filter(|e| e.file_name().to_string_lossy().starts_with("apkm-stage-"))
             .count(),
         Err(_) => 0,
     }
@@ -175,8 +175,8 @@ fn ghostlock_rish_install_rejects_success_with_bad_rc_and_missing_marker() {
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
 
     // Staging succeeds (STAGED + RC=0), install script says Success but rc=1.
-    write_fake_rish(&env, "Success\n\n__APKPM_RC=1\n", "");
-    let out = env.run_env(&["install", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
+    write_fake_rish(&env, "Success\n\n__APKM_RC=1\n", "");
+    let out = env.run_env(&["install", "testapp"], &[("APKM_BACKEND", "ghostlock")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -207,14 +207,14 @@ fn ghostlock_rish_install_rejects_success_with_bad_rc_and_missing_marker() {
         "run/ must be cleaned up"
     );
 
-    // Output without __APKPM_RC marker must not be accepted either.
+    // Output without __APKM_RC marker must not be accepted either.
     write_fake_rish(&env, "Success\n", "");
-    let out = env.run_env(&["install", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
+    let out = env.run_env(&["install", "testapp"], &[("APKM_BACKEND", "ghostlock")]);
     assert_eq!(out.status.code(), Some(1));
     let txt = TestEnv::stdout(&out);
     assert!(
         txt.contains(
-            "install failed: Failure [missing __APKPM_RC marker but output reported Success]"
+            "install failed: Failure [missing __APKM_RC marker but output reported Success]"
         ),
         "{txt}"
     );
@@ -227,12 +227,12 @@ fn shizuku_install_single_and_split_reject_success_with_bad_rc() {
     let env = setup_install_env();
     write_fake_device(&env, false);
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
-    write_fake_rish(&env, "Success\n\n__APKPM_RC=1\n", "");
+    write_fake_rish(&env, "Success\n\n__APKM_RC=1\n", "");
     let ext = env.root.join("ext");
     let out = env.run_env(
         &["install", "testapp"],
         &[
-            ("APKPM_BACKEND", "shizuku"),
+            ("APKM_BACKEND", "shizuku"),
             ("EXTERNAL_STORAGE", ext.to_str().unwrap()),
         ],
     );
@@ -327,13 +327,13 @@ fn shizuku_install_single_and_split_reject_success_with_bad_rc() {
     write_fake_device(&env2, false);
     let mock_before = fs::read_to_string(env2.data.join("mock_device.json")).unwrap();
     let split_out =
-        "Success: created install session [123]\nSuccess\nSuccess\nSuccess\n\n__APKPM_RC=1\n";
+        "Success: created install session [123]\nSuccess\nSuccess\nSuccess\n\n__APKM_RC=1\n";
     write_fake_rish(&env2, split_out, "");
     let ext2 = env2.root.join("ext");
     let out = env2.run_env(
         &["install", "splitapp"],
         &[
-            ("APKPM_BACKEND", "shizuku"),
+            ("APKM_BACKEND", "shizuku"),
             ("EXTERNAL_STORAGE", ext2.to_str().unwrap()),
         ],
     );
@@ -366,8 +366,8 @@ fn su_install_rejects_success_with_bad_rc_and_missing_marker() {
     write_fake_device(&env, false);
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
 
-    write_fake_su(&env, "Success\n\n__APKPM_RC=1\n");
-    let out = env.run_env(&["install", "testapp"], &[("APKPM_BACKEND", "su")]);
+    write_fake_su(&env, "Success\n\n__APKM_RC=1\n");
+    let out = env.run_env(&["install", "testapp"], &[("APKM_BACKEND", "su")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -393,12 +393,12 @@ fn su_install_rejects_success_with_bad_rc_and_missing_marker() {
 
     // No marker -> still failure.
     write_fake_su(&env, "Success\n");
-    let out = env.run_env(&["install", "testapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["install", "testapp"], &[("APKM_BACKEND", "su")]);
     assert_eq!(out.status.code(), Some(1));
     let txt = TestEnv::stdout(&out);
     assert!(
         txt.contains(
-            "install failed: Failure [missing __APKPM_RC marker but output reported Success]"
+            "install failed: Failure [missing __APKM_RC marker but output reported Success]"
         ),
         "{txt}"
     );
@@ -420,10 +420,10 @@ fn su_uninstall_rejects_success_with_bad_rc() {
         )]),
     );
     write_fake_device(&env, true);
-    write_fake_su(&env, "Success\n\n__APKPM_RC=1\n");
+    write_fake_su(&env, "Success\n\n__APKM_RC=1\n");
     env.write_mock(&[]);
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
-    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKM_BACKEND", "su")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -444,7 +444,7 @@ fn su_uninstall_rejects_success_with_bad_rc() {
     assert!(!txt.contains("removed"), "{txt}");
     assert_state_untouched(&env, &mock_before);
     // Package still present on the simulated device (fake pm still lists it).
-    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKM_BACKEND", "su")]);
     assert_eq!(out.status.code(), Some(1), "still installed as before");
 }
 
@@ -463,10 +463,10 @@ fn rish_uninstall_rejects_success_with_bad_rc() {
         )]),
     );
     write_fake_device(&env, true);
-    write_fake_rish(&env, "", "Success\n\n__APKPM_RC=1\n");
+    write_fake_rish(&env, "", "Success\n\n__APKM_RC=1\n");
     env.write_mock(&[]);
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
-    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKM_BACKEND", "ghostlock")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -487,7 +487,7 @@ fn rish_uninstall_rejects_success_with_bad_rc() {
         "{log}"
     );
     // Still installed: removing again still reaches the backend (not "not installed").
-    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKM_BACKEND", "ghostlock")]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         TestEnv::stdout(&out).contains("Uninstalling"),

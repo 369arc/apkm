@@ -2,12 +2,12 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use apkpm::cli::{Cli, Cmd, RepoCmd};
-use apkpm::config::Config;
-use apkpm::context::{Ctx, Env};
-use apkpm::lock::FileLock;
-use apkpm::ops;
-use apkpm::ui::{self, Ui};
+use apkm::cli::{Cli, Cmd, RepoCmd};
+use apkm::config::Config;
+use apkm::context::{Ctx, Env};
+use apkm::lock::FileLock;
+use apkm::ops;
+use apkm::ui::{self, Ui};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -28,7 +28,7 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
     let mut ctx = Ctx::new(env, config, ui);
     ctx.assume_yes = cli.yes;
 
-    let mutating = apkpm::cli::is_mutating(&cli.command);
+    let mutating = apkm::cli::is_mutating(&cli.command);
     let _lock = if mutating {
         Some(FileLock::acquire(&ctx.env.lock_path())?)
     } else {

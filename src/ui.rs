@@ -1,4 +1,4 @@
-//! Terminal user interface for apkpm.
+//! Terminal user interface for apkm.
 //!
 //! All command output goes through [`Ui`]. In a TTY it uses ANSI colors,
 //! in-place progress bars and spinners; when stdout is not a TTY (pipes,

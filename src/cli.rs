@@ -4,7 +4,7 @@ use clap::{ArgAction, Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "apkpm",
+    name = "apkm",
     version,
     about = "APK Package Manager for Android/Termux",
     long_about = "Manage APK installs/upgrades from configurable catalogs of GitHub and GitLab releases on Android/Termux.",
@@ -144,7 +144,7 @@ pub enum RepoCmd {
     Remove { name: String },
 }
 
-/// Whether a command mutates apkpm data/device state and therefore needs the
+/// Whether a command mutates apkm data/device state and therefore needs the
 /// exclusive data lock. `upgrade --dry-run` is read-only and takes no lock.
 pub fn is_mutating(cmd: &Cmd) -> bool {
     match cmd {
@@ -168,7 +168,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Cmd {
-        Cli::parse_from(std::iter::once("apkpm").chain(args.iter().copied())).command
+        Cli::parse_from(std::iter::once("apkm").chain(args.iter().copied())).command
     }
 
     #[test]

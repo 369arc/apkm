@@ -188,7 +188,7 @@ fn gitlab_token_api_override_external_host_and_install() {
         &["update"],
         &[
             ("GITLAB_TOKEN", "glpat-secret-token-123"),
-            ("APKPM_GITLAB_API", "https://gl.example.test/api/v4"),
+            ("APKM_GITLAB_API", "https://gl.example.test/api/v4"),
         ],
     );
     assert_eq!(
@@ -224,7 +224,7 @@ fn gitlab_token_api_override_external_host_and_install() {
     );
     assert!(!TestEnv::stdout(&out).contains("glpat-secret-token-123"));
     assert!(!TestEnv::stderr(&out).contains("glpat-secret-token-123"));
-    let dlog = fs::read_to_string(env.data.join("logs/apkpm.log")).unwrap_or_default();
+    let dlog = fs::read_to_string(env.data.join("logs/apkm.log")).unwrap_or_default();
     assert!(
         !dlog.contains("glpat-secret-token-123"),
         "token leaked into log"
@@ -538,7 +538,7 @@ fn api_redirects_never_forward_credentials_to_other_host() {
     );
     assert!(new_logs.contains("Authorization: Bearer ghp_it_secret_123"));
     assert!(new_logs.contains("PRIVATE-TOKEN: glpat_it_secret_456"));
-    let dlog = fs::read_to_string(env.data.join("logs/apkpm.log")).unwrap_or_default();
+    let dlog = fs::read_to_string(env.data.join("logs/apkm.log")).unwrap_or_default();
     assert!(!dlog.contains("ghp_it_secret_123") && !dlog.contains("glpat_it_secret_456"));
     // The two failing apps were not marked updated; the rest refreshed fine.
     let av = env.read_available();
@@ -559,13 +559,13 @@ fn invalid_env_gitlab_host_fails_before_network() {
     let out = env.run_env(
         &["update"],
         &[
-            ("APKPM_GITLAB_HOST", "gitlab.com@evil.example"),
+            ("APKM_GITLAB_HOST", "gitlab.com@evil.example"),
             ("GITLAB_TOKEN", "glpat-test"),
         ],
     );
     assert_eq!(out.status.code(), Some(1));
     let err = TestEnv::stderr(&out);
-    assert!(err.contains("invalid APKPM_GITLAB_HOST"), "{err}");
+    assert!(err.contains("invalid APKM_GITLAB_HOST"), "{err}");
     assert!(!err.contains("glpat"), "token must not be printed: {err}");
     assert!(!TestEnv::stdout(&out).contains("glpat"));
     assert!(
@@ -574,7 +574,7 @@ fn invalid_env_gitlab_host_fails_before_network() {
     );
 
     // Empty env value is ignored (falls back to config/default gitlab.com).
-    let out = env.run_env(&["update"], &[("APKPM_GITLAB_HOST", "")]);
+    let out = env.run_env(&["update"], &[("APKM_GITLAB_HOST", "")]);
     assert_eq!(
         out.status.code(),
         Some(0),

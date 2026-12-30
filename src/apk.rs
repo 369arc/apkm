@@ -112,7 +112,7 @@ pub fn parse_badging(text: &str) -> Result<Badging> {
 /// Run `aapt2 dump badging <apk>` through the system `aapt2`.
 pub fn run_aapt2_badging(ctx: &Ctx, apk: &Path) -> Result<Badging> {
     let bin = ctx.aapt2().ok_or_else(|| {
-        anyhow!("aapt2 not found in PATH (install the Termux `aapt2` package or set APKPM_AAPT2)")
+        anyhow!("aapt2 not found in PATH (install the Termux `aapt2` package or set APKM_AAPT2)")
     })?;
     let argv = vec![
         bin.to_string_lossy().into_owned(),
@@ -527,7 +527,7 @@ targetSdkVersion:'33'\n";
     fn archive_extraction_filters_abi_and_keeps_base_and_dpi() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!(
-            "apkpm-arch-test-{}-{}",
+            "apkm-arch-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

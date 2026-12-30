@@ -496,7 +496,7 @@ pub fn load_external_catalog(name: &str, source: &str, cache_dir: &Path) -> Resu
             let cache = cache_dir.join(format!("{}.json", name));
             fs::read_to_string(&cache).with_context(|| {
                 format!(
-                    "repository '{}' is not cached at {} (re-run `apkpm repo add {} {}`)",
+                    "repository '{}' is not cached at {} (re-run `apkm repo add {} {}`)",
                     name,
                     cache.display(),
                     name,
@@ -869,7 +869,7 @@ mod tests {
     #[test]
     fn external_catalog_rejects_bad_names_and_http() {
         let dir = std::env::temp_dir().join(format!(
-            "apkpm-cat-ext-test-{}-{}",
+            "apkm-cat-ext-test-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));
@@ -913,7 +913,7 @@ mod tests {
     fn builtin_catalog_is_empty_and_valid() {
         let cat = load_builtin().unwrap();
         assert_eq!(cat.schema, 1);
-        assert_eq!(cat.name, "apkpm builtin catalog");
+        assert_eq!(cat.name, "apkm builtin catalog");
         assert!(cat.apps.is_empty(), "builtin catalog must ship empty");
     }
 

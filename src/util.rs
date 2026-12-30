@@ -1,4 +1,4 @@
-//! Small utilities shared across apkpm.
+//! Small utilities shared across apkm.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -229,13 +229,13 @@ pub fn make_temp_dir(base: &Path, prefix: &str) -> Result<PathBuf> {
     Err(anyhow!("could not create temp dir in {}", base.display()))
 }
 
-/// Extract the trailing `__APKPM_RC=<n>` marker printed by generated scripts.
+/// Extract the trailing `__APKM_RC=<n>` marker printed by generated scripts.
 /// Returns (output without marker line(s), rc).
 pub fn parse_rc_marker(output: &str) -> (String, Option<i32>) {
     let mut rc = None;
     let mut kept = Vec::new();
     for line in output.lines() {
-        if let Some(rest) = line.trim().strip_prefix("__APKPM_RC=") {
+        if let Some(rest) = line.trim().strip_prefix("__APKM_RC=") {
             rc = rest.trim().parse::<i32>().ok().or(Some(1));
         } else {
             kept.push(line);
@@ -278,10 +278,10 @@ mod tests {
 
     #[test]
     fn rc_marker_parsing() {
-        let (out, rc) = parse_rc_marker("hello\nworld\n\n__APKPM_RC=0\n");
+        let (out, rc) = parse_rc_marker("hello\nworld\n\n__APKM_RC=0\n");
         assert_eq!(out, "hello\nworld");
         assert_eq!(rc, Some(0));
-        let (out, rc) = parse_rc_marker("x\n__APKPM_RC=1");
+        let (out, rc) = parse_rc_marker("x\n__APKM_RC=1");
         assert_eq!(out, "x");
         assert_eq!(rc, Some(1));
         let (out, rc) = parse_rc_marker("no marker");

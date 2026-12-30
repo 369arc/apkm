@@ -2,7 +2,7 @@
 //!
 //! Full cryptographic verification of the APK signature is intentionally NOT
 //! done here — Android's package manager verifies signatures during install.
-//! apkpm extracts the signing certificate to pin and compare identities:
+//! apkm extracts the signing certificate to pin and compare identities:
 //!
 //! 1. APK Signing Block (v2 / v3 / v3.1), preferred order v3.1 -> v3 -> v2.
 //! 2. Fallback to v1 (JAR) signatures: `META-INF/*.RSA|*.DSA|*.EC`, from which

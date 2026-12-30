@@ -10,7 +10,7 @@ fn check_without_cache_errors_with_hint() {
     let out = env.run(&["check"]);
     assert_eq!(out.status.code(), Some(1));
     let err = TestEnv::stderr(&out);
-    assert!(err.contains("apkpm update"), "stderr: {err}");
+    assert!(err.contains("apkm update"), "stderr: {err}");
     assert!(TestEnv::stdout(&out).is_empty());
     // list does not require a cache.
     let out = env.run(&["list"]);
@@ -22,7 +22,7 @@ fn check_without_cache_errors_with_hint() {
 #[test]
 fn empty_catalog_check_list_update_and_doctor() {
     let env = TestEnv::new();
-    let hint = "No apps in catalog. Built-in catalog is empty; add your own: apkpm repo add <name> <file|https-url>";
+    let hint = "No apps in catalog. Built-in catalog is empty; add your own: apkm repo add <name> <file|https-url>";
 
     // check/list work without a cache or device access when no apps exist.
     for cmd in ["check", "list"] {
@@ -36,7 +36,7 @@ fn empty_catalog_check_list_update_and_doctor() {
         );
         let s = TestEnv::stdout(&out);
         assert!(s.contains(hint), "{cmd}: {s}");
-        assert!(!s.contains("run `apkpm update`"), "{cmd}: {s}");
+        assert!(!s.contains("run `apkm update`"), "{cmd}: {s}");
     }
 
     // update with zero apps does not hit the network and still prints a summary.
@@ -175,7 +175,7 @@ fn update_check_list_info_dry_run_flow() {
         "{s}"
     );
     assert!(
-        s.contains("skip metrolist: not installed (use apkpm install metrolist)"),
+        s.contains("skip metrolist: not installed (use apkm install metrolist)"),
         "{s}"
     );
     assert!(s.contains("Dry run: no changes made."), "{s}");
@@ -244,7 +244,7 @@ fn update_rate_limit_failure_is_reported_and_stored() {
     let env = TestEnv::new();
     env.seed_fixture();
     let repo = "FossifyOrg/Clock";
-    let reset = apkpm::util::now_unix() + 125;
+    let reset = apkm::util::now_unix() + 125;
     env.write_api_raw(
         &TestEnv::api_key(repo, "latest"),
         403,
@@ -333,7 +333,7 @@ fn update_token_sent_via_stdin_config_and_never_logged() {
         !logs.contains("ghp_cfg_secret_123 --url") && !logs.contains("--header"),
         "token must not be passed in argv"
     );
-    let data_log = fs::read_to_string(env.data.join("logs/apkpm.log")).unwrap_or_default();
+    let data_log = fs::read_to_string(env.data.join("logs/apkm.log")).unwrap_or_default();
     assert!(
         !data_log.contains("ghp_cfg_secret_123"),
         "token leaked to log"

@@ -1,4 +1,4 @@
-//! Config file (`~/.config/apkpm/config.json` or `$APKPM_CONFIG`, mode 0600).
+//! Config file (`~/.config/apkm/config.json` or `$APKM_CONFIG`, mode 0600).
 
 use std::fs;
 use std::path::Path;
@@ -69,11 +69,11 @@ pub fn valid_backend(s: &str) -> bool {
 }
 
 /// Validate and normalize a bare hostname (used for `gitlab_host` and
-/// `APKPM_GITLAB_HOST`). Accepts surrounding whitespace and trailing `/`,
+/// `APKM_GITLAB_HOST`). Accepts surrounding whitespace and trailing `/`,
 /// returns the lowercase host. Rejects schemes, ports, paths, userinfo,
 /// whitespace/control characters, empty labels, `..`, leading/trailing dots
 /// or hyphens, and non-ASCII characters. Ports are not allowed in the host
-/// (use `APKPM_GITLAB_API` as the test seam instead).
+/// (use `APKM_GITLAB_API` as the test seam instead).
 pub fn normalize_hostname(raw: &str) -> Option<String> {
     let t = raw.trim();
     let t = t.strip_suffix('/').unwrap_or(t);
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn missing_config_gives_defaults() {
-        let dir = std::env::temp_dir().join(format!("apkpm-cfg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("apkm-cfg-test-{}", std::process::id()));
         let path = dir.join("config.json");
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.backend, "auto");
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn save_sets_mode_600_and_roundtrips() {
         let dir = std::env::temp_dir().join(format!(
-            "apkpm-cfg-test-save-{}-{}",
+            "apkm-cfg-test-save-{}-{}",
             std::process::id(),
             crate::util::random_hex(4)
         ));

@@ -105,7 +105,7 @@ pub struct AvailableApp {
     pub error: Option<String>,
 }
 
-/// `<data>/state.json`: apkpm-managed state (pins, installed metadata).
+/// `<data>/state.json`: apkm-managed state (pins, installed metadata).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct InstalledRecord {
     pub cert_sha256: String,
