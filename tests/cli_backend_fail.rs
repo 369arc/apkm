@@ -423,7 +423,7 @@ fn su_uninstall_rejects_success_with_bad_rc() {
     write_fake_su(&env, "Success\n\n__APKPM_RC=1\n");
     env.write_mock(&[]);
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
-    let out = env.run_env(&["remove", "testapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "su")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -444,7 +444,7 @@ fn su_uninstall_rejects_success_with_bad_rc() {
     assert!(!txt.contains("removed"), "{txt}");
     assert_state_untouched(&env, &mock_before);
     // Package still present on the simulated device (fake pm still lists it).
-    let out = env.run_env(&["remove", "testapp"], &[("APKPM_BACKEND", "su")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "su")]);
     assert_eq!(out.status.code(), Some(1), "still installed as before");
 }
 
@@ -466,7 +466,7 @@ fn rish_uninstall_rejects_success_with_bad_rc() {
     write_fake_rish(&env, "", "Success\n\n__APKPM_RC=1\n");
     env.write_mock(&[]);
     let mock_before = fs::read_to_string(env.data.join("mock_device.json")).unwrap();
-    let out = env.run_env(&["remove", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -487,7 +487,7 @@ fn rish_uninstall_rejects_success_with_bad_rc() {
         "{log}"
     );
     // Still installed: removing again still reaches the backend (not "not installed").
-    let out = env.run_env(&["remove", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
+    let out = env.run_env(&["uninstall", "testapp"], &[("APKPM_BACKEND", "ghostlock")]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         TestEnv::stdout(&out).contains("Uninstalling"),

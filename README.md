@@ -3,7 +3,7 @@
 [![CI](https://github.com/369arc/apkpm/actions/workflows/ci.yml/badge.svg)](https://github.com/369arc/apkpm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-An APK package manager for Android/Termux: install and update apps from official GitHub and GitLab releases through a catalog you define, with signature, digest and versionCode checks, backups and rollback.
+An APK package manager for Android/Termux: add an app from a GitHub or GitLab repository with one command, track it in a local catalog (or bring your own full catalog), and install/update it with signature, digest and versionCode checks, backups and rollback.
 
 ## Overview / Why
 
@@ -13,14 +13,15 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ## Features
 
-- **Commands**: `update`, `check`, `list`, `info`, `upgrade`, `install`, `remove`, `rollback`, `repo add/list/remove`, `doctor`.
+- **Commands**: `add`, `update`, `check`, `list`, `info`, `upgrade`, `install`, `remove`, `uninstall`, `rollback`, `repo add/list/remove`, `doctor`.
 - **Two release providers**: GitHub Releases (`releases/latest` with 404 fallback to the releases list) and GitLab Releases (API v4, `assets.links` and markdown `/uploads/...` attachments rewritten to the project upload URL).
-- **Bring your own catalog**: the built-in catalog ships empty, so apkpm starts clean; add catalogs as local files, `file://` URLs or `https://` URLs with `apkpm repo add`. A sample external catalog with a GitHub app and a GitLab app is in `catalog/example.json`.
+- **Easy onboarding (`apkpm add`)**: give an `owner/repo`, a GitHub/GitLab URL or a release-asset URL; apkpm finds the release, picks an APK for the device (ABI filtering/ranking or interactive choice), downloads and verifies it, extracts package/versionCode/certificate, compares with the installed app and saves a complete entry (with certificate pin) to the local catalog. `apkpm remove` is the reverse flow.
+- **Local catalog + external catalogs**: apps added with `apkpm add` live in `local-catalog.json`. The built-in catalog ships empty; full catalogs can be added as local files, `file://` URLs or `https://` URLs with `apkpm repo add`. A sample external catalog is in `catalog/example.json`.
 - **Verification**: APK signing certificate extracted from the APK Signing Block (v3.1 / v3 / v2, v1 PKCS#7 fallback), SHA-256 digest and size checks when provided by the release, package/versionCode/minSdk/ABI validation, split/`.apks`/`.xapk` handling.
 - **versionCode policy**: versionName is only a preliminary hint; the final decision is made from the downloaded APK's versionCode.
 - **Backups and rollback**: `backups/<pkg>/<versionCode>/` keeps the installed base APK and splits; `rollback` reinstalls a backup with `-d`.
 - **Install backends**: `ghostlock` (root helper launched through Shizuku `rish`), generic `su`, `shizuku` (rish only), and `mock` for tests; auto-detection with manual override.
-- **UX**: colors, progress bar and spinner on a TTY; stable plain lines when piped or run via `run-as`; `--quiet`, `--yes`, `--no-color`, `--dry-run` (always plain, no lock).
+- **UX**: colors, progress bar and spinner on a TTY; stable plain lines when piped or run via `run-as`; interactive numbered asset menu for `apkpm add`; `--quiet`, `--yes`, `--no-color`, `--dry-run` (always plain, no lock).
 - **Robust HTTP**: tokens only via curl stdin config, never in argv or logs; API requests never follow redirects; downloads validate every redirect hop against a strict host allowlist.
 - **Idempotent state**: flock-protected mutating commands, atomic JSON writes, ETag caching, release data stored separately from state and backups.
 
@@ -37,9 +38,9 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ```sh
 pkg install aapt2 curl
-# download apkpm-v0.1.0-aarch64-linux-android from the release page, then:
-chmod +x apkpm-v0.1.0-aarch64-linux-android
-mv apkpm-v0.1.0-aarch64-linux-android "$PREFIX/bin/apkpm"
+# download apkpm-v0.2.0-aarch64-linux-android from the release page, then:
+chmod +x apkpm-v0.2.0-aarch64-linux-android
+mv apkpm-v0.2.0-aarch64-linux-android "$PREFIX/bin/apkpm"
 apkpm --version
 ```
 
@@ -75,20 +76,33 @@ or simply `cp target/aarch64-linux-android/release/apkpm "$PREFIX/bin/apkpm"` if
 
 ## Quick start
 
-The built-in catalog is empty, so first add a catalog of your own. The sample
-catalog (`catalog/example.json`) tracks Shizuku from GitHub and Aurora Store from
-GitLab; see [Bring your own catalog](#bring-your-own-catalog) for the format and
-how to build your own.
+The built-in catalog is empty, so start by adding the app(s) you want. The
+shortest path is `apkpm add <owner/repo|url>`; it creates the local catalog entry
+for you (see [Adding an app from a repository](#adding-an-app-from-a-repository)).
+The sample catalog (`catalog/example.json`) tracks Shizuku from GitHub and Aurora
+Store from GitLab if you prefer a ready-made catalog (see
+[Bring your own catalog](#bring-your-own-catalog)).
 
 ```sh
 apkpm doctor                                     # check tools, device access, backend, GitHub, catalog
-apkpm repo add example ./catalog/example.json    # add the sample external catalog
-apkpm update                                     # refresh release data for all enabled catalog apps
+apkpm add RikkaApps/Shizuku                      # find release, verify APK, save local catalog entry
 apkpm check                                      # table: installed vs available + status
-apkpm info aurora                                # repository, assets, certificate pins, backups
+apkpm install shizuku                            # install the app (or: apkpm add ... --install)
 apkpm upgrade --dry-run                          # preliminary plan, no downloads, no lock
 apkpm upgrade                                    # upgrade all enabled catalog apps
-apkpm install shizuku                            # install one catalog app
+apkpm remove shizuku                             # remove local entry (asks before uninstalling)
+apkpm remove shizuku --uninstall                 # remove local entry and uninstall the app
+apkpm uninstall shizuku                          # uninstall only, keep the catalog entry
+```
+
+The catalog-only path also works unchanged:
+
+```sh
+apkpm repo add example ./catalog/example.json    # add the sample external catalog
+apkpm update                                     # refresh release data for all enabled catalog apps
+apkpm check
+apkpm info aurora                                # repository, assets, certificate pins, backups
+apkpm install shizuku
 ```
 
 Example output of an upgrade from a catalog app (plain mode, as seen through `run-as`):
@@ -136,19 +150,123 @@ No apps in catalog. Built-in catalog is empty; add your own: apkpm repo add <nam
 Updated: 0, not modified: 0, failed: 0
 ```
 
+## Adding an app from a repository
+
+`apkpm add` builds a catalog entry from a repository release without requiring a
+hand-written JSON entry:
+
+```sh
+apkpm add RikkaApps/Shizuku                          # owner/repo (GitHub)
+apkpm add gemwalletcom/wallet                        # owner/repo (GitHub)
+apkpm add https://gitlab.com/AuroraOSS/AuroraStore   # GitLab project URL (nested groups allowed)
+apkpm add https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0-release.apk
+```
+
+### Targets
+
+- `owner/repo` — GitHub repository.
+- `https://github.com/owner/repo[...]` — GitHub URLs with `.git`, trailing `/`,
+  query/fragment, `/tree/...` or `/releases/...` are accepted. A direct asset URL
+  (`/releases/download/<tag>/<file>.apk`) remembers the file name as the asset
+  hint.
+- `https://gitlab.com/<group[/sub...]>/project[...]` or `gitlab.com/...` without
+  a scheme — nested groups allowed; `/-/...` suffixes and `.git` are stripped.
+- Other hosts, SSH targets and non-`https` URLs are rejected with an error.
+
+### What happens
+
+1. apkpm fetches the latest release with the same GitHub/GitLab client as
+   `update` (honouring `--channel`: `stable` skips prereleases/upcoming releases,
+   `prerelease` allows them) and caches the release data in `available.json`, so
+   `check` works immediately without a separate `update`.
+2. **Candidate filtering/ranking**: only `*.apk` files are considered;
+   `.idsig`/`.aab` and debug/symbols/mapping/sources/sha256/checksums artifacts
+   are ignored. APKs whose name carries an ABI absent from the device
+   (`arm64-v8a`/`arm64`/`aarch64`, `armeabi-v7a`/`armv7`/`armeabi`, `x86_64`,
+   `x86`) are dropped. Remaining candidates are ranked: no ABI token
+   (universal), primary device ABI, secondary ABI, other; names containing
+   `universal` win ties, then release order.
+3. **Selection**: one candidate is selected automatically. With multiple
+   candidates, a TTY shows a numbered menu (Enter = 1; invalid input repeats);
+   `-y/--yes` takes the top-ranked asset; in non-TTY mode without `--asset` it
+   errors with the candidate list and an `--asset '<glob>'` hint. `--asset GLOB`
+   selects from the release assets with the same fnmatch glob rules.
+4. **Download and verification**: the asset is downloaded through the normal
+   progress/digest/size/redirect-validated path, then verified with `aapt2`
+   (package, versionCode/versionName, minSdk, native ABI) and its signing
+   certificate is extracted. Package names must be valid; minSdk must fit the
+   device; native code (when present) must match a device ABI. Nothing is saved
+   on failure; temporary files are removed.
+5. **Compare with installed**: not installed → `not installed (fresh install)`;
+   same certificate → `current`, `upgrade <old> -> <new>` or `downgrade <old> ->
+   <new>` (installing a downgrade needs `--allow-downgrade`); different
+   certificate (for example an F-Droid/Play build) → the add is refused with an
+   explanation because the app would have to be reinstalled manually. `--force`
+   adds the entry anyway with a warning; `check` then reports
+   `SIGNATURE_MISMATCH` and installs/upgrades will fail until the app is
+   reinstalled with the new signer.
+6. **Generated entry**: `id` from `--id` or a slug of the APK label (fallback:
+   repository name); `name` from `--name`, APK label or repo; `package`/`repo`/
+   `source` from the APK and target; `asset` derived from the selected file name
+   by replacing the version-like token with `*` (for example
+   `shizuku-v13.6.0.r1086.2650830c-release.apk` → `shizuku-*-release.apk`). If
+   the derived glob matches more than one asset in the release (or none
+   uniquely), the exact file name is used and a warning is printed; `--asset`
+   can be used to choose a pattern. `exclude: []`, `channel` from the flag,
+   default `version_regex` (omitted), `splits: false`, `enabled: true`, and
+   `cert_sha256` from the downloaded APK.
+7. The entry is written to the **local catalog**
+   (`~/.local/share/apkpm/local-catalog.json`, or `$APKPM_HOME/local-catalog.json`,
+   mode 600, atomic write), the release/available caches are updated, and a
+   summary with `next: apkpm install <id>` (or `apkpm upgrade <id>`) is printed.
+   Re-adding the same package updates the existing local entry (its id is
+   kept); id/package conflicts with other local or external apps are errors.
+
+Flags: `--asset GLOB`, `--id ID`, `--name NAME`, `--channel stable|prerelease`,
+`--install` (run the normal install/upgrade transaction immediately; a current
+app is only reinstalled with `--reinstall`), `--force`, `--reinstall`,
+`--allow-downgrade`, `-y/--yes`, `-q/--quiet`, `--no-color`.
+
+### Removing an app: `remove` vs `uninstall`
+
+`apkpm remove APP [--uninstall] [--keep-data] [--yes]` is the reverse of `add`:
+
+- If APP (id or package) is in the **local catalog**, its entry is deleted from
+  `local-catalog.json` (the file stays with `apps: []` when the last entry is
+  removed). Catalog pins in `state.json` are not touched.
+- If the package is installed on the device: `--uninstall` uninstalls it without
+  asking (passing `--keep-data` as `-k`); otherwise a TTY asks `Also uninstall
+  <pkg> from the device? [y/N]` (default No). `-y/--yes` chooses the default
+  (No: remove the entry only). In non-TTY mode without `--uninstall` the app is
+  left installed and a hint is printed:
+  `app left installed (use --uninstall or 'apkpm uninstall <app>')`.
+  If uninstalling fails, the command exits 1 and explicitly reports that the
+  catalog entry was already removed.
+- If the app belongs to an external repository, `remove` refuses with
+  `'<id>' is provided by repository '<repo>'; remove the repository with
+  'apkpm repo remove <repo>'`. Unknown apps get a hint to use
+  `apkpm uninstall <app>`.
+
+`apkpm uninstall APP [--keep-data] [-y]` only uninstalls an installed package
+(APP may be a catalog id/package or a raw package name). It lets the backend
+uninstall and verifies the package is gone; it never touches the local or
+external catalogs or the state pins.
+
 ## Commands
 
 | Command | Description |
 |---|---|
+| `apkpm add TARGET [flags]` | Add a GitHub/GitLab repository app to the local catalog: fetch release, select/verify/download an APK, compare with the installed app, save the entry with certificate pin. Flags: `--asset GLOB`, `--id ID`, `--name NAME`, `--channel stable\|prerelease`, `--install`, `--force`, `--reinstall`, `--allow-downgrade`. |
 | `apkpm update` | Refresh release data for all enabled catalog apps (ETag/304). Prints `Updated: X, not modified: Y, failed: Z`; exit 1 if any failed. With an empty catalog it makes no network requests, prints the empty-catalog hint and exits 0. |
 | `apkpm check` | Table of catalog apps from the cache: `APP PACKAGE INSTALLED AVAILABLE STATUS`. Errors with a hint to run `apkpm update` when no cache exists. With an empty catalog it prints the empty-catalog hint and exits 0. |
 | `apkpm list` | Same table without requiring a cache (same empty-catalog behavior as `check`). |
 | `apkpm info APP` | Source/repository, package, installed version and certificate, available tag/assets/digests, pin (catalog/state), backups, status. |
 | `apkpm upgrade [APP ...]` | Upgrade all enabled apps (or the named ids/packages). Flags: `--dry-run`, `--allow-downgrade`, `--reinstall`. |
 | `apkpm install APP` | Install a catalog app, or upgrade it when already installed. Flags: `--reinstall`, `--allow-downgrade`. |
-| `apkpm remove APP` | Uninstall with `cmd package uninstall --user 0 [-k] <pkg>` and verify the package is gone. Flag: `--keep-data`. |
+| `apkpm remove APP [--uninstall] [--keep-data] [--yes]` | Remove the local catalog entry (reverse of `add`); if installed, ask whether to uninstall (or `--uninstall` without asking; `--keep-data` passes `-k`). External-repo and unknown apps are refused with hints. |
+| `apkpm uninstall APP [--keep-data] [-y]` | Uninstall an installed app only (catalog id/package or raw package name); leaves catalogs and state pins untouched. |
 | `apkpm rollback APP` | Reinstall an APK from `backups/` (certificate must match the pin, installs with `-r -d`). Flag: `--to VERSIONCODE`. |
-| `apkpm repo add NAME URL\|PATH` | Add or refresh an external catalog. `repo list` shows builtin + configured repositories; `repo remove NAME` removes an external one (`builtin` cannot be removed). |
+| `apkpm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `repo list` shows `builtin`, `local` (user) and configured repositories; `repo remove NAME` removes an external one (`builtin` and `local` cannot be removed). |
 | `apkpm doctor` | PASS/FAIL checks: version, aapt2, device SDK/ABIs, `pm` queries, rish+dex, ghostlock/su/shizuku probes, selected backend, GitHub token/rate limit, catalog. Exit 1 on critical failures. |
 
 `APP` is a catalog `id` or a package name. Statuses: `upgrade`, `current`, `unknown`, `not-installed`, `error`.
@@ -179,7 +297,7 @@ Before installing over an existing app, apkpm backs up the installed base APK an
 
 - **Digest / size**: when a release asset carries `sha256:<64 hex>` (GitHub API), it must match the downloaded file (case-insensitive hex; a malformed `sha256:` value or a mismatch is a hard error). If no digest is provided, apkpm prints `size ... (no digest in release metadata)` and checks size only if the release reports one. GitLab assets have no size or digest; integrity relies on the pinned certificate, package/versionCode checks and Android's own signature verification at install time. Unknown digest algorithms produce a visible `✗ unsupported digest ...` warning and a size check when size is known.
 - **Signature certificate**: full cryptographic signature verification is **not** performed by apkpm — Android's package manager verifies signatures during install. apkpm extracts the first signer certificate (APK Signing Block v3.1 → v3 → v2, fallback v1 `META-INF/*.RSA|DSA|EC` via a minimal PKCS#7 DER walk) and compares its SHA-256.
-- **Pins**: the expected certificate is the catalog `cert_sha256` or `state.installed[pkg].cert_sha256` (both normalized). If the installed certificate differs from the download → `SIGNATURE_MISMATCH`; if the pin differs → `CERT_PIN_MISMATCH`. apkpm never uninstalls or replaces an app automatically on a mismatch. A fresh install without any pin records the certificate after success (TOFU); `remove` intentionally keeps the pin so a later reinstall is still verified against it. Apps signed by F-Droid/Play cannot be updated from upstream-signed releases — Android will reject the install; reinstall manually or use a catalog matching your signer.
+- **Pins**: the expected certificate is the catalog `cert_sha256` or `state.installed[pkg].cert_sha256` (both normalized). If the installed certificate differs from the download → `SIGNATURE_MISMATCH`; if the pin differs → `CERT_PIN_MISMATCH`. apkpm never uninstalls or replaces an app automatically on a mismatch. A fresh install without any pin records the certificate after success (TOFU); `remove` and `uninstall` intentionally do not touch state pins, so a later reinstall is still verified against them. Apps signed by F-Droid/Play cannot be updated from upstream-signed releases — Android will reject the install; reinstall manually or use a catalog matching your signer.
 - **API requests with tokens** (`Authorization: Bearer` for GitHub, `PRIVATE-TOKEN` for GitLab) never follow redirects: curl runs without `-L` (plus `--proto-redir =https` as defense in depth), and any 3xx response (except 304) is an error naming only the status and target host. Tokens are passed via curl stdin config (`-K -`), never in argv, and are redacted from logs and error messages.
 - **Downloads**: the starting URL must be `https` with the exact provider host (`github.com` or `gitlab_host`), no userinfo, default port only. Redirects (`-L --proto-redir =https --max-redirs 5`) are validated hop-by-hop from curl's header dump before the file is accepted; the allowlist is exact (no wildcards): GitHub `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`; GitLab only `gitlab_host`. Relative and protocol-relative `Location` values are resolved against the previous URL. Every redirect block is checked, including chains preceded by `1xx` informational blocks or proxy `200 Connection established` blocks; informational and proxy blocks neither end validation nor change the current URL. A disallowed hop removes the temporary file, aborts the progress UI and returns an error naming the host (never the full URL/query).
 - **Repositories**: `apkpm repo add` accepts `https://` URLs, `file://` URLs or local paths (plain `http` is rejected), and repository names must be lowercase slugs `[a-z0-9][a-z0-9_-]*`. External catalogs are trusted as authored — they choose repositories, asset globs, version regexes and certificate pins.
@@ -187,7 +305,19 @@ Before installing over an existing app, apkpm backs up the installed base APK an
 
 ## Catalog
 
-**The built-in catalog ships empty.** `catalog/repositories.json` (JSON schema 1) is compiled into the binary and contains no apps, so apkpm starts clean: every user decides which apps to track. With no apps configured, `check`, `list` and `update` print a hint and exit 0 (`update` makes no network requests); `doctor` reports `builtin 0 apps, 0 repositories, 0 apps total`.
+**The built-in catalog ships empty.** `catalog/repositories.json` (JSON schema 1) is compiled into the binary and contains no apps, so apkpm starts clean: every user decides which apps to track. With no apps configured, `check`, `list` and `update` print a hint and exit 0 (`update` makes no network requests); `doctor` reports `builtin 0 apps, local 0 apps, 0 repositories, 0 apps total`.
+
+Catalogs are resolved in order **builtin → local → external `repos`**: `local` is
+`<data>/local-catalog.json` (schema 1, name `local catalog`, written by
+`apkpm add` with mode 600 and atomic replacement; `apkpm remove` deletes its
+entries while keeping the file with `apps: []`). External repositories added
+with `apkpm repo add` come after it. Duplicate ids/packages from later sources
+are ignored with a warning (the first, local or builtin entry wins).
+`repo list` shows `local (user) N` when the local catalog exists; `local` is
+reserved and `repo add local` / `repo remove local` are rejected (`repo remove
+local` points to `apkpm remove <app>`). Use `apkpm add` for one app at a time,
+`apkpm remove` / `apkpm uninstall` for the reverse flow, and `apkpm repo add` /
+`repo remove` for full external catalogs.
 
 ### Bring your own catalog
 
@@ -209,7 +339,7 @@ apkpm repo remove example                              # remove an external repo
 - a `file://` URL;
 - an `https://` URL — fetched once and cached under `cache/repos/<name>.json`; plain `http://` is rejected.
 
-`NAME` must be a lowercase slug `[a-z0-9][a-z0-9_-]*`; `builtin` is reserved and cannot be replaced or removed. Re-adding the same name updates its source. Removed repositories are also removed from `cache/repos/`.
+`NAME` must be a lowercase slug `[a-z0-9][a-z0-9_-]*`; `builtin` and `local` are reserved and cannot be replaced or removed. Re-adding the same name updates its source. Removed repositories are also removed from `cache/repos/`.
 
 Typical flow: `apkpm repo add NAME <file|https-url>` → `apkpm update` → `apkpm check` (or `list`) → `apkpm install APP` / `apkpm upgrade` (`--dry-run` first to inspect the plan). `upgrade` and `install` use the cached release data written by `update`.
 
@@ -319,6 +449,7 @@ Config: `$APKPM_CONFIG`, else `$XDG_CONFIG_HOME/apkpm/config.json`, else `~/.con
 
 Data directory: `$APKPM_HOME`, else `$XDG_DATA_HOME/apkpm`, else `~/.local/share/apkpm/`:
 
+- `local-catalog.json` — apps added with `apkpm add` (schema 1, mode 600);
 - `available.json` — cached release data for catalog apps;
 - `state.json` — certificate pins and install metadata (`state.installed[pkg]`);
 - `cache/releases/<key>.json` — ETag + last release per repository (GitHub key `owner/repo` → `owner__repo.json`; GitLab key `gitlab:owner/repo` → `gitlab__owner__repo.json`, including cached `project_id`);
@@ -340,7 +471,7 @@ Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKPM_HOME`, `APKPM_C
 ## Testing / Development
 
 ```sh
-cargo test --locked                         # 178 tests: 138 unit + 40 integration, hermetic
+cargo test --locked                         # 208 tests: 147 unit + 61 integration, hermetic
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ./scripts/build-android.sh                  # release build for aarch64-linux-android (NDK r29, --locked)
@@ -352,7 +483,7 @@ Integration tests (`tests/cli_*.rs`) use a fake `curl`, a fake `aapt2`, fake `ri
 ## Repository layout
 
 ```
-src/                 library + binary (cli, catalog, github, gitlab, http, apk, signing,
+src/                 library + binary (cli, add, catalog, github, gitlab, http, apk, signing,
                      policy, device, backend, state, ops, ui, proc, config, context, ...)
 catalog/             repositories.json (empty built-in catalog) + example.json (sample external catalog)
 examples/cert.rs     certificate printer for computing catalog pins
@@ -363,7 +494,7 @@ tests/               CLI integration tests with hermetic fakes (cli_*.rs, common
 
 ## Verified on a real device
 
-Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes. Not verified live in v0.1.0: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `remove`, `rollback`, and interactive prompts (covered by tests/fakes only).
+Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish in v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes. Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, interactive prompts, and the v0.2.0 `add` / local-catalog / `remove` / `uninstall` flows (covered by hermetic tests/fakes).
 
 ## Limitations & caveats
 
@@ -377,6 +508,10 @@ Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish: 
 - `--allow-downgrade` and `rollback` do not migrate app data; data may be incompatible after a downgrade.
 - External catalogs are trusted as authored and are not validated beyond schema/slug/glob checks.
 - `.apks` bundles are handled on a best-effort basis (ABI splits filtered by name); complex bundles with multiple standalone variants may need an explicit catalog glob.
+- `apkpm add` does not discover apps by package name or search GitHub/GitLab; give a repository (`owner/repo` or URL) or a direct release-asset URL. It adds one base APK (`splits: false`); split APK sets, `.apks`/`.xapk` archives and non-APK release assets still require a hand-written catalog entry.
+- `apkpm add` in non-TTY mode with multiple candidate assets requires `--asset '<glob>'` or `-y` (top-ranked asset); interactive selection needs a real TTY.
+- The generated catalog entry pins the signing certificate of the downloaded APK. If that differs from the installed app, `add` refuses unless `--force` is given, and later installs/upgrades fail with `SIGNATURE_MISMATCH` until the app is reinstalled with the new signer.
+- `apkpm remove` only removes entries from the local catalog; apps from external repositories are managed through `apkpm repo remove <repo>`.
 
 ## License
 

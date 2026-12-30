@@ -10,9 +10,12 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::model::AssetInfo;
+use crate::util::atomic_write_mode;
 use crate::version::{extract_release_version, parse_numeric_version, DEFAULT_VERSION_REGEX};
 
 pub const BUILTIN_REPO_NAME: &str = "builtin";
+pub const LOCAL_REPO_NAME: &str = "local";
+pub const LOCAL_CATALOG_NAME: &str = "local catalog";
 pub const BUILTIN_CATALOG_JSON: &str = include_str!("../catalog/repositories.json");
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +72,7 @@ pub struct App {
     #[serde(default)]
     pub exclude: Vec<String>,
     pub channel: Channel,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_regex: Option<String>,
     #[serde(default)]
     pub cert_sha256: Option<String>,
@@ -264,6 +267,27 @@ pub fn load_builtin() -> Result<Catalog> {
     parse_catalog(BUILTIN_CATALOG_JSON).map_err(|e| anyhow!("builtin catalog is invalid: {}", e))
 }
 
+/// Load `<data>/local-catalog.json` (`None` when the file does not exist yet).
+pub fn load_local_catalog(path: &Path) -> Result<Option<Catalog>> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read local catalog {}", path.display())),
+    };
+    let cat = parse_catalog(&text)
+        .with_context(|| format!("invalid local catalog {}", path.display()))?;
+    Ok(Some(cat))
+}
+
+/// Atomically write the local catalog with mode 0600 (tmp file + rename).
+pub fn save_local_catalog(path: &Path, cat: &Catalog) -> Result<()> {
+    cat.validate()
+        .map_err(|e| anyhow!("local catalog validation failed: {}", e))?;
+    let mut data = serde_json::to_vec_pretty(cat)?;
+    data.push(b'\n');
+    atomic_write_mode(path, &data, Some(0o600))
+}
+
 /// `fnmatch`-style glob match supporting `*`, `?`, `[...]` (with `!`/`^`
 /// negation and ranges) and backslash escapes.
 pub fn fnmatch(pattern: &str, text: &str) -> bool {
@@ -439,8 +463,11 @@ pub struct ResolvedApp {
 #[derive(Debug)]
 pub struct CatalogSet {
     pub builtin: Catalog,
+    /// `<data>/local-catalog.json` when present.
+    pub local: Option<Catalog>,
     pub apps: Vec<ResolvedApp>,
     pub warnings: Vec<String>,
+    /// Valid configured external repository names (excluding builtin/local).
     pub repo_names: Vec<String>,
 }
 
@@ -457,7 +484,7 @@ impl CatalogSet {
 
 /// Load an external repo's catalog from its cached copy.
 pub fn load_external_catalog(name: &str, source: &str, cache_dir: &Path) -> Result<Catalog> {
-    if name == BUILTIN_REPO_NAME || !id_regex().is_match(name) {
+    if name == BUILTIN_REPO_NAME || name == LOCAL_REPO_NAME || !id_regex().is_match(name) {
         bail!(
             "invalid repository name '{}' (expected lowercase slug [a-z0-9][a-z0-9_-]*)",
             name
@@ -499,10 +526,15 @@ pub fn load_external_catalog(name: &str, source: &str, cache_dir: &Path) -> Resu
     parse_catalog(&text).with_context(|| format!("repository '{}'", name))
 }
 
-/// Resolve builtin + configured external repos. Later duplicates (by id or
-/// package) are ignored with a warning; the first (builtin) wins.
-pub fn resolve(config: &crate::config::Config, repos_cache_dir: &Path) -> Result<CatalogSet> {
+/// Resolve builtin + local + configured external repos, in that order. Later
+/// duplicates (by id or package) are ignored with a warning; the first wins.
+pub fn resolve(
+    config: &crate::config::Config,
+    repos_cache_dir: &Path,
+    local_catalog_path: &Path,
+) -> Result<CatalogSet> {
     let builtin = load_builtin()?;
+    let local = load_local_catalog(local_catalog_path)?;
     let mut apps: Vec<ResolvedApp> = Vec::new();
     let mut warnings = Vec::new();
     let mut repo_names = vec![BUILTIN_REPO_NAME.to_string()];
@@ -512,7 +544,38 @@ pub fn resolve(config: &crate::config::Config, repos_cache_dir: &Path) -> Result
             origin: BUILTIN_REPO_NAME.to_string(),
         });
     }
+    if let Some(local_cat) = &local {
+        for app in &local_cat.apps {
+            let dup_id = apps.iter().find(|r| r.app.id == app.id);
+            if let Some(existing) = dup_id {
+                warnings.push(format!(
+                    "duplicate app id '{}' in the local catalog ignored (kept from '{}')",
+                    app.id, existing.origin
+                ));
+                continue;
+            }
+            let dup_pkg = apps.iter().find(|r| r.app.package == app.package);
+            if let Some(existing) = dup_pkg {
+                warnings.push(format!(
+                    "duplicate package '{}' (app '{}') in the local catalog ignored (kept from '{}')",
+                    app.package, app.id, existing.origin
+                ));
+                continue;
+            }
+            apps.push(ResolvedApp {
+                app: app.clone(),
+                origin: LOCAL_REPO_NAME.to_string(),
+            });
+        }
+    }
     for repo in &config.repos {
+        if repo.name == LOCAL_REPO_NAME {
+            warnings.push(format!(
+                "repository '{}' skipped: reserved for the local catalog",
+                repo.name
+            ));
+            continue;
+        }
         if repo.name == BUILTIN_REPO_NAME || !id_regex().is_match(&repo.name) {
             warnings.push(format!(
                 "repository '{}' skipped: invalid repository name (expected lowercase slug [a-z0-9][a-z0-9_-]*)",
@@ -553,6 +616,7 @@ pub fn resolve(config: &crate::config::Config, repos_cache_dir: &Path) -> Result
     }
     Ok(CatalogSet {
         builtin,
+        local,
         apps,
         warnings,
         repo_names,
@@ -819,7 +883,7 @@ mod tests {
         fs::write(cache_dir.join("ok.json"), &cat_json).unwrap();
         assert!(load_external_catalog("ok", "https://example.com/c.json", &cache_dir).is_ok());
         assert!(load_external_catalog("ok", "HTTPS://example.com/c.json", &cache_dir).is_ok());
-        for bad in ["../evil", "a/b", "Bad", ".hidden", "", "builtin"] {
+        for bad in ["../evil", "a/b", "Bad", ".hidden", "", "builtin", "local"] {
             let err =
                 load_external_catalog(bad, "https://example.com/c.json", &cache_dir).unwrap_err();
             assert!(
@@ -838,9 +902,9 @@ mod tests {
         }
         let local = dir.join("local.json");
         fs::write(&local, &cat_json).unwrap();
-        assert!(load_external_catalog("local", local.to_str().unwrap(), &cache_dir).is_ok());
+        assert!(load_external_catalog("localrepo", local.to_str().unwrap(), &cache_dir).is_ok());
         let file_url = format!("file://{}", local.display());
-        assert!(load_external_catalog("local", &file_url, &cache_dir).is_ok());
+        assert!(load_external_catalog("localrepo", &file_url, &cache_dir).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 

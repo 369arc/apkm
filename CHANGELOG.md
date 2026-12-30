@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- `apkpm add <owner/repo|url>`: fetch the latest GitHub/GitLab release, filter
+  and rank APK assets for the device ABI, select one (interactive numbered menu
+  on a TTY, `--asset`, or `-y` for the top-ranked), download and verify it
+  (digest/size, `aapt2` package/versionCode/minSdk/ABI, signing certificate),
+  compare with the installed app (`current`/`upgrade`/`downgrade`/certificate
+  mismatch with `--force`), derive the asset glob from the file name, pin the
+  certificate and save a complete entry to the local catalog. Flags: `--asset`,
+  `--id`, `--name`, `--channel`, `--install`, `--force`, `--reinstall`,
+  `--allow-downgrade`.
+- Local catalog (`<data>/local-catalog.json`, schema 1, mode 600, atomic
+  writes), loaded after `builtin` and before external `repos`, shown as
+  `local (user)` in `repo list` and counted by `doctor`. `repo add local` and
+  `repo remove local` are rejected.
+- `apkpm uninstall APP [--keep-data] [-y]`: uninstall-only command (catalog
+  id/package or raw package name), verifying removal and leaving catalogs and
+  state pins untouched.
+- `check`/`list` warn with `SIGNATURE_MISMATCH` when an installed certificate
+  differs from the catalog pin.
+
+### Changed
+
+- `apkpm remove APP [--uninstall] [--keep-data] [--yes]` is now the reverse of
+  `add`: it removes the entry from the local catalog and, if the package is
+  installed, asks on a TTY whether to uninstall it (`--uninstall` does so
+  without asking; `-y` accepts the default No). It refuses apps from external
+  repositories with a `repo remove` hint.
+- Version bumped to 0.2.0; test suite now 208 tests.
+
 ## [0.1.0] - 2026-12-28
 
 Initial release.

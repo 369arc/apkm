@@ -579,6 +579,13 @@ impl Ui {
         }
     }
 
+    /// Write a prompt without a trailing newline (interactive menus).
+    pub fn prompt(&mut self, s: &str) {
+        let line = self.fit(s);
+        let _ = write!(self.out, "{}", line);
+        let _ = self.out.flush();
+    }
+
     /// Ask `Proceed? [y/N]` on `input`; returns true only for `y`/`yes`.
     pub fn confirm<R: BufRead>(&mut self, prompt: &str, input: &mut R) -> bool {
         let _ = write!(self.out, "{}", prompt);

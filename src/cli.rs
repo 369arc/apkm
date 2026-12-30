@@ -7,7 +7,7 @@ use clap::{ArgAction, Parser, Subcommand};
     name = "apkpm",
     version,
     about = "APK Package Manager for Android/Termux",
-    long_about = "Manage APK installs/upgrades from a curated catalog of GitHub and GitLab releases on Android/Termux.",
+    long_about = "Manage APK installs/upgrades from configurable catalogs of GitHub and GitLab releases on Android/Termux.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -62,8 +62,19 @@ pub enum Cmd {
         #[arg(long)]
         allow_downgrade: bool,
     },
-    /// Uninstall an app from the device
+    /// Remove an app entry from the local catalog (optionally uninstall it)
     Remove {
+        /// App id or package name (from the local catalog)
+        app: String,
+        /// Also uninstall the app from the device without asking
+        #[arg(long)]
+        uninstall: bool,
+        /// Keep app data and cache when uninstalling (-k)
+        #[arg(long)]
+        keep_data: bool,
+    },
+    /// Uninstall an app from the device without touching catalogs
+    Uninstall {
         /// App id or package name
         app: String,
         /// Keep app data and cache (-k)
@@ -78,6 +89,36 @@ pub enum Cmd {
         #[arg(long)]
         to: Option<i64>,
     },
+    /// Add an app from a GitHub/GitLab repository to the local catalog
+    Add {
+        /// Repository: owner/repo, GitHub/GitLab URL, or release asset URL
+        target: String,
+        /// Asset glob to select from the release (default: auto-detect/select)
+        #[arg(long)]
+        asset: Option<String>,
+        /// App id (default: derived from the APK label or repository name)
+        #[arg(long)]
+        id: Option<String>,
+        /// App display name (default: APK label or repository name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Release channel to follow: stable or prerelease
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// Install or upgrade the app immediately after adding it
+        #[arg(long)]
+        install: bool,
+        /// Add the entry even if the installed app has a different certificate
+        #[arg(long)]
+        force: bool,
+        /// With --install: reinstall even if the versionCode is unchanged
+        #[arg(long)]
+        reinstall: bool,
+        /// With --install: allow installing an older versionCode
+        #[arg(long)]
+        allow_downgrade: bool,
+    },
+
     /// Manage external catalog repositories
     Repo {
         #[command(subcommand)]
@@ -103,7 +144,11 @@ pub fn is_mutating(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Update => true,
         Cmd::Upgrade { dry_run, .. } => !dry_run,
-        Cmd::Install { .. } | Cmd::Remove { .. } | Cmd::Rollback { .. } => true,
+        Cmd::Install { .. }
+        | Cmd::Remove { .. }
+        | Cmd::Uninstall { .. }
+        | Cmd::Rollback { .. }
+        | Cmd::Add { .. } => true,
         Cmd::Repo {
             cmd: RepoCmd::Add { .. } | RepoCmd::Remove { .. },
         } => true,
@@ -129,7 +174,11 @@ mod tests {
         assert!(!is_mutating(&parse(&["upgrade", "foo", "--dry-run"])));
         assert!(is_mutating(&parse(&["install", "foo"])));
         assert!(is_mutating(&parse(&["remove", "foo"])));
+        assert!(is_mutating(&parse(&["remove", "foo", "--uninstall"])));
+        assert!(is_mutating(&parse(&["uninstall", "foo"])));
         assert!(is_mutating(&parse(&["rollback", "foo"])));
+        assert!(is_mutating(&parse(&["add", "owner/repo"])));
+        assert!(is_mutating(&parse(&["add", "owner/repo", "--install"])));
         assert!(is_mutating(&parse(&["repo", "add", "x", "/tmp/x.json"])));
         assert!(is_mutating(&parse(&["repo", "remove", "x"])));
         assert!(!is_mutating(&parse(&["repo", "list"])));

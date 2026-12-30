@@ -1,5 +1,6 @@
 //! apkpm — APK Package Manager for Android/Termux (library crate).
 
+pub mod add;
 pub mod apk;
 pub mod backend;
 pub mod catalog;

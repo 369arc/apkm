@@ -226,7 +226,7 @@ fn doctor_on_fakes_and_failure_modes() {
         TestEnv::stderr(&out)
     );
     let s = TestEnv::stdout(&out);
-    assert!(s.contains("[PASS] version: apkpm 0.1.0"), "{s}");
+    assert!(s.contains("[PASS] version: apkpm 0.2.0"), "{s}");
     assert!(s.contains("[PASS] aapt2: "), "{s}");
     assert!(
         s.contains("Android Asset Packaging Tool (aapt) 2.19-fake"),
@@ -246,7 +246,7 @@ fn doctor_on_fakes_and_failure_modes() {
         "{s}"
     );
     assert!(
-        s.contains("[PASS] catalog: builtin 0 apps, 0 repositories, 0 apps total"),
+        s.contains("[PASS] catalog: builtin 0 apps, local 0 apps, 0 repositories, 0 apps total"),
         "{s}"
     );
     assert!(
@@ -335,7 +335,7 @@ fn quiet_version_usage_and_no_color() {
     let out = env.run(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(
-        TestEnv::stdout(&out).starts_with("apkpm 0.1.0"),
+        TestEnv::stdout(&out).starts_with("apkpm 0.2.0"),
         "{}",
         TestEnv::stdout(&out)
     );
@@ -390,7 +390,7 @@ fn backup_fixture(
 }
 
 #[test]
-fn rollback_and_remove_on_mock() {
+fn rollback_and_uninstall_on_mock() {
     let env = TestEnv::new();
     let cert_a = fake_cert_der(0x11);
     let cert_a_hex = cert_sha256(&cert_a);
@@ -426,8 +426,8 @@ fn rollback_and_remove_on_mock() {
         &badging_text("com.example.testapp", 9, "0.9.0", 24, &["arm64-v8a"], None),
     );
 
-    // remove: app is in catalog, mock backend removes it.
-    let out = env.run(&["remove", "testapp"]);
+    // uninstall: app is in an external catalog, mock backend removes it.
+    let out = env.run(&["uninstall", "testapp"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -436,20 +436,28 @@ fn rollback_and_remove_on_mock() {
         TestEnv::stderr(&out)
     );
     let s = TestEnv::stdout(&out);
-    assert!(s.contains("Remove testapp (com.example.testapp)"), "{s}");
+    assert!(s.contains("Uninstall testapp (com.example.testapp)"), "{s}");
     assert!(!s.contains("Proceed?"), "non-TTY must not ask: {s}");
     assert!(s.contains("Uninstalling\n  ✓ Success"), "{s}");
     assert!(s.contains("Verifying removal"), "{s}");
     assert!(s.contains("  ✓ com.example.testapp removed"), "{s}");
     assert!(s.contains("Complete!"), "{s}");
     assert!(env.read_mock()["packages"].as_object().unwrap().is_empty());
-    // Removing again fails ("not installed").
-    let out = env.run(&["remove", "testapp"]);
+    // Uninstalling again fails ("not installed").
+    let out = env.run(&["uninstall", "testapp"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         TestEnv::stderr(&out).contains("not installed"),
         "{}",
         TestEnv::stderr(&out)
+    );
+    // `remove` only handles local-catalog entries: external repo hint.
+    let out = env.run(&["remove", "testapp"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("provided by repository 'extra'") && err.contains("apkpm repo remove extra"),
+        "{err}"
     );
 
     // Restore installed state for rollback.

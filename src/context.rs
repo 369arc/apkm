@@ -129,6 +129,9 @@ impl Env {
     pub fn state_path(&self) -> PathBuf {
         self.data_dir.join("state.json")
     }
+    pub fn local_catalog_path(&self) -> PathBuf {
+        self.data_dir.join("local-catalog.json")
+    }
     pub fn cache_dir(&self) -> PathBuf {
         self.data_dir.join("cache")
     }

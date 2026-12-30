@@ -66,7 +66,7 @@ fn empty_catalog_check_list_update_and_doctor() {
     );
     let s = TestEnv::stdout(&out);
     assert!(
-        s.contains("[PASS] catalog: builtin 0 apps, 0 repositories, 0 apps total"),
+        s.contains("[PASS] catalog: builtin 0 apps, local 0 apps, 0 repositories, 0 apps total"),
         "{s}"
     );
     assert!(s.contains(hint), "{s}");

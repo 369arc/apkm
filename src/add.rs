@@ -1,0 +1,735 @@
+//! Helpers for `apkpm add`: repository target parsing, APK candidate
+//! filtering/ranking and asset glob derivation.
+
+use std::sync::OnceLock;
+
+use anyhow::{bail, Result};
+use regex::Regex;
+
+use crate::catalog::{self, Channel, Source};
+use crate::model::AssetInfo;
+
+/// Parsed `apkpm add` target: where the app comes from and an optional asset
+/// file name extracted from a direct release-asset URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddTarget {
+    pub source: Source,
+    pub repo: String,
+    pub asset_hint: Option<String>,
+}
+
+fn strip_query_fragment(s: &str) -> &str {
+    s.split(['?', '#']).next().unwrap_or(s)
+}
+
+fn check_segment(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".."
+}
+
+fn parse_github_path(path: &str, original: &str) -> Result<AddTarget> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("GitHub target '{}' must include owner/repo", original);
+    }
+    let segs: Vec<&str> = trimmed.split('/').collect();
+    if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+        bail!("GitHub target '{}' must include owner/repo", original);
+    }
+    let owner = segs[0];
+    let mut repo_name = segs[1];
+    if let Some(stripped) = repo_name.strip_suffix(".git") {
+        repo_name = stripped;
+    }
+    if !check_segment(owner) || !check_segment(repo_name) || owner.contains('.') {
+        bail!(
+            "invalid GitHub repository in '{}' (expected owner/repo)",
+            original
+        );
+    }
+    let full = format!("{}/{}", owner, repo_name);
+    let repo_re = catalog::repo_regex();
+    if !repo_re.is_match(&full)
+        || owner == "."
+        || owner == ".."
+        || repo_name == "."
+        || repo_name == ".."
+    {
+        bail!("invalid GitHub repository '{}' (expected owner/repo)", full);
+    }
+    let mut asset_hint = None;
+    if segs.len() > 2 && segs[2] == "releases" && segs.get(3) == Some(&"download") {
+        if segs.len() < 6 {
+            bail!(
+                "GitHub asset URL '{}' must look like /owner/repo/releases/download/<tag>/<file>",
+                original
+            );
+        }
+        let file = segs[segs.len() - 1];
+        if file.is_empty() {
+            bail!("GitHub asset URL '{}' has an empty file name", original);
+        }
+        asset_hint = Some(file.to_string());
+    }
+    Ok(AddTarget {
+        source: Source::Github,
+        repo: full,
+        asset_hint,
+    })
+}
+
+fn parse_gitlab_path(path: &str, original: &str) -> Result<AddTarget> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!(
+            "GitLab target '{}' must include group/project (nested groups allowed)",
+            original
+        );
+    }
+    let raw: Vec<&str> = trimmed.split('/').collect();
+    if raw.iter().any(|s| s.is_empty()) {
+        bail!("invalid GitLab URL '{}' (empty path segment)", original);
+    }
+    let dash_pos = raw.iter().position(|s| *s == "-");
+    let project_part = match dash_pos {
+        Some(pos) => &raw[..pos],
+        None => &raw[..],
+    };
+    if project_part.len() < 2 {
+        bail!(
+            "GitLab target '{}' must include group/project (nested groups allowed)",
+            original
+        );
+    }
+    let mut segs: Vec<String> = project_part.iter().map(|s| s.to_string()).collect();
+    let last = segs.last_mut().expect("non-empty");
+    if let Some(stripped) = last.strip_suffix(".git") {
+        *last = stripped.to_string();
+    }
+    let repo = segs.join("/");
+    if !catalog::valid_gitlab_project(&repo) {
+        bail!(
+            "invalid GitLab project '{}' (expected group[/sub...]/project with segments [A-Za-z0-9_.-])",
+            repo
+        );
+    }
+    let mut asset_hint = None;
+    if let Some(pos) = dash_pos {
+        let tail = &raw[pos + 1..];
+        if tail.first() == Some(&"releases") && tail.len() >= 4 && tail.get(2) == Some(&"downloads")
+        {
+            let file = tail[tail.len() - 1];
+            if !file.is_empty() {
+                asset_hint = Some(file.to_string());
+            }
+        }
+    }
+    Ok(AddTarget {
+        source: Source::Gitlab,
+        repo,
+        asset_hint,
+    })
+}
+
+fn parse_host_path(host: &str, path: &str, original: &str) -> Result<AddTarget> {
+    match host {
+        "github.com" => parse_github_path(path, original),
+        "gitlab.com" => parse_gitlab_path(path, original),
+        other => bail!(
+            "unsupported repository host '{}' in '{}' (only github.com and gitlab.com are supported)",
+            other,
+            original
+        ),
+    }
+}
+
+/// Parse an `apkpm add` target.
+///
+/// Accepted forms:
+/// * `owner/repo` (GitHub)
+/// * `https://github.com/owner/repo[...]` (including `.git`, trailing `/`,
+///   query/fragment, `/releases/...`, `/tree/...` and direct asset URLs)
+/// * `https://gitlab.com/group[/sub...]/project[...]` (nested groups,
+///   `/-/...` suffixes and `.git` stripped)
+/// * `gitlab.com/group/...` (and `github.com/owner/repo`) without a scheme
+pub fn parse_target(raw: &str) -> Result<AddTarget> {
+    let input = raw.trim();
+    if input.is_empty() {
+        bail!("empty repository target (expected owner/repo or a GitHub/GitLab URL)");
+    }
+    if input.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("repository target must not contain whitespace or control characters");
+    }
+    if input.starts_with("git@") || input.to_ascii_lowercase().starts_with("ssh://") {
+        bail!("SSH targets are not supported; use owner/repo or an https:// GitHub/GitLab URL");
+    }
+
+    let (is_url, rest) = match input.find("://") {
+        Some(idx) => {
+            let scheme = input[..idx].to_ascii_lowercase();
+            if scheme == "http" {
+                bail!("only https:// URLs are supported (got http://)");
+            }
+            if scheme != "https" {
+                bail!(
+                    "unsupported URL scheme '{}' (expected https://, owner/repo or gitlab.com/...)",
+                    scheme
+                );
+            }
+            (true, &input[idx + 3..])
+        }
+        None => (false, input),
+    };
+    let rest = strip_query_fragment(rest);
+
+    if is_url {
+        let Some((authority, path)) = rest.split_once('/') else {
+            bail!("URL '{}' has no repository path", input);
+        };
+        if authority.contains('@') || authority.contains(':') {
+            bail!("invalid URL authority '{}' in '{}'", authority, input);
+        }
+        let host = authority.to_ascii_lowercase();
+        return parse_host_path(&host, path, input);
+    }
+
+    // Bare `gitlab.com/...` / `github.com/...` without scheme.
+    if let Some((first, path)) = rest.split_once('/') {
+        let host = first.to_ascii_lowercase();
+        if host == "gitlab.com" || host == "github.com" {
+            return parse_host_path(&host, path, input);
+        }
+    }
+
+    // Bare `owner/repo` (GitHub).
+    let trimmed = rest.trim_end_matches('/');
+    let segs: Vec<&str> = trimmed.split('/').collect();
+    if segs.len() != 2 {
+        bail!(
+            "invalid repository target '{}' (expected owner/repo or a GitHub/GitLab URL)",
+            input
+        );
+    }
+    let mut repo_seg = segs[1];
+    if let Some(stripped) = repo_seg.strip_suffix(".git") {
+        repo_seg = stripped;
+    }
+    if !check_segment(segs[0]) || !check_segment(repo_seg) || segs[0].contains('.') {
+        bail!(
+            "invalid GitHub repository '{}' (expected owner/repo)",
+            input
+        );
+    }
+    let full = format!("{}/{}", segs[0], repo_seg);
+    if !catalog::repo_regex().is_match(&full) {
+        bail!(
+            "invalid GitHub repository '{}' (expected owner/repo)",
+            input
+        );
+    }
+    Ok(AddTarget {
+        source: Source::Github,
+        repo: full,
+        asset_hint: None,
+    })
+}
+
+/// Parse `--channel` value.
+pub fn parse_channel(s: &str) -> Result<Channel> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "stable" => Ok(Channel::Stable),
+        "prerelease" => Ok(Channel::Prerelease),
+        other => bail!(
+            "invalid channel '{}' (expected stable or prerelease)",
+            other
+        ),
+    }
+}
+
+// ---- ABI helpers ------------------------------------------------------
+
+fn canonical_abi(s: &str) -> String {
+    let lower = s.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "arm64-v8a" | "arm64_v8a" | "arm64" | "aarch64" => "arm64-v8a".to_string(),
+        "armeabi-v7a" | "armeabi_v7a" | "armv7" | "armeabi" => "armeabi-v7a".to_string(),
+        "x86_64" | "x86-64" => "x86_64".to_string(),
+        "x86" => "x86".to_string(),
+        _ => lower.replace('-', "_"),
+    }
+}
+
+/// ABI aliases found in asset names, longest/most specific first. Each entry
+/// maps a name token to the canonical Android ABI.
+const ABI_ALIASES: &[(&str, &str)] = &[
+    ("arm64-v8a", "arm64-v8a"),
+    ("arm64_v8a", "arm64-v8a"),
+    ("armeabi-v7a", "armeabi-v7a"),
+    ("armeabi_v7a", "armeabi-v7a"),
+    ("x86_64", "x86_64"),
+    ("aarch64", "arm64-v8a"),
+    ("arm64", "arm64-v8a"),
+    ("armv7", "armeabi-v7a"),
+    ("armeabi", "armeabi-v7a"),
+    ("x86", "x86"),
+];
+
+/// All canonical ABI tokens found in an asset file name (unique, in order of
+/// appearance). Matching is case-insensitive and requires non-alphanumeric
+/// boundaries; overlapping shorter aliases (for example `x86` inside
+/// `x86_64`) are ignored in favour of the longest match.
+pub fn abi_tokens_in_name(name: &str) -> Vec<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
+    for (alias, canonical) in ABI_ALIASES {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(alias) {
+            let start = from + rel;
+            let end = start + alias.len();
+            let before_ok = start == 0 || !lower.as_bytes()[start - 1].is_ascii_alphanumeric();
+            let after_ok = end >= lower.len() || !lower.as_bytes()[end].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                found.push((start, end, canonical));
+            }
+            from = end;
+            if from >= lower.len() {
+                break;
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then((b.1 - b.0).cmp(&(a.1 - a.0))));
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut last_end = 0usize;
+    for (start, end, canonical) in found {
+        if start < last_end {
+            continue;
+        }
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+        last_end = end;
+    }
+    out
+}
+
+/// Canonical ABI token found in an asset file name, if any (first token).
+pub fn abi_in_asset_name(name: &str) -> Option<&'static str> {
+    abi_tokens_in_name(name).into_iter().next()
+}
+
+fn name_has_token(lower: &str, token: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(token) {
+        let start = from + rel;
+        let end = start + token.len();
+        let before_ok = start == 0 || !lower.as_bytes()[start - 1].is_ascii_alphanumeric();
+        let after_ok = end >= lower.len() || !lower.as_bytes()[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+        if from >= lower.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// Whether a release asset name looks like a single application APK (as
+/// opposed to signatures, bundles, debug/symbol/source/checksum artifacts).
+pub fn is_candidate_apk(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".apk") {
+        return false;
+    }
+    if lower.contains(".idsig") || lower.contains(".aab") {
+        return false;
+    }
+    for tok in [
+        "debug",
+        "symbols",
+        "mapping",
+        "sources",
+        "sha256",
+        "checksums",
+        "checksum",
+    ] {
+        if name_has_token(&lower, tok) {
+            return false;
+        }
+    }
+    true
+}
+
+fn abi_rank(name: &str, device_abis: &[String]) -> u8 {
+    let tokens = abi_tokens_in_name(name);
+    if tokens.is_empty() {
+        return 0; // no ABI token: universal / unknown
+    }
+    let Some(primary) = device_abis.first().map(|s| canonical_abi(s)) else {
+        return 3;
+    };
+    if tokens.iter().any(|t| *t == primary) {
+        return 1;
+    }
+    if device_abis
+        .iter()
+        .skip(1)
+        .any(|a| tokens.iter().any(|t| *t == canonical_abi(a)))
+    {
+        return 2;
+    }
+    3
+}
+
+/// Stable rank of assets for a device: (1) no ABI token, (2) primary ABI,
+/// (3) secondary ABI, (4) other; within a rank names containing `universal`
+/// come first, then original order.
+pub fn rank_assets(assets: Vec<AssetInfo>, device_abis: &[String]) -> Vec<AssetInfo> {
+    let mut indexed: Vec<(usize, AssetInfo)> = assets.into_iter().enumerate().collect();
+    indexed.sort_by_key(|(idx, a)| {
+        let rank = abi_rank(&a.name, device_abis);
+        let universal = a.name.to_ascii_lowercase().contains("universal");
+        (rank, if universal { 0u8 } else { 1u8 }, *idx)
+    });
+    indexed.into_iter().map(|(_, a)| a).collect()
+}
+
+/// Filter release assets down to APK candidates compatible with the device's
+/// ABI list and rank them with [`rank_assets`].
+pub fn apk_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<AssetInfo> {
+    let device_set: Vec<String> = device_abis.iter().map(|a| canonical_abi(a)).collect();
+    let filtered: Vec<AssetInfo> = assets
+        .iter()
+        .filter(|a| is_candidate_apk(&a.name))
+        .filter(|a| {
+            let tokens = abi_tokens_in_name(&a.name);
+            tokens.is_empty() || tokens.iter().all(|t| device_set.iter().any(|d| d == t))
+        })
+        .cloned()
+        .collect();
+    rank_assets(filtered, device_abis)
+}
+
+// ---- asset glob derivation -------------------------------------------
+
+fn version_token_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        // Version-like token: `v?1.2.3`, including numeric suffixes such as
+        // `.r1086.2650830c`; trailing suffix segments without a digit (like
+        // `-release` or `.apk`) are deliberately not swallowed.
+        Regex::new(r"(?i)v?[0-9]+(?:[._-][0-9]+)+(?:[._-][0-9A-Za-z]*[0-9][0-9A-Za-z]*)*").unwrap()
+    })
+}
+
+/// Derive a release asset glob from the selected file name by replacing the
+/// version-like token with `*` (exact name when there is no version token).
+pub fn derive_asset_glob(file_name: &str) -> String {
+    if version_token_regex().is_match(file_name) {
+        version_token_regex()
+            .replacen(file_name, 1, "*")
+            .into_owned()
+    } else {
+        file_name.to_string()
+    }
+}
+
+/// Derive the glob and verify it matches the selected asset and exactly one
+/// asset in the current release. If it matches more than one asset, fall back
+/// to the exact file name and return a warning.
+pub fn resolve_asset_glob(file_name: &str, release_names: &[String]) -> (String, Option<String>) {
+    let glob = derive_asset_glob(file_name);
+    let selected_matches = catalog::fnmatch(&glob, file_name);
+    let count = release_names
+        .iter()
+        .filter(|n| catalog::fnmatch(&glob, n))
+        .count();
+    if selected_matches && count == 1 {
+        return (glob, None);
+    }
+    if count > 1 {
+        let warn = format!(
+            "derived asset glob '{}' matches {} assets in this release; using exact file name '{}' (use --asset to choose a pattern)",
+            glob, count, file_name
+        );
+        return (file_name.to_string(), Some(warn));
+    }
+    let warn = format!(
+        "derived asset glob '{}' does not uniquely match the selected asset; using exact file name '{}'",
+        glob, file_name
+    );
+    (file_name.to_string(), Some(warn))
+}
+
+/// Turn an application label (or repository name) into a local catalog id
+/// (`[a-z0-9-]`, max 64 chars). Returns an empty string when nothing usable
+/// remains.
+pub fn slugify_id(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in s.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.truncate(64);
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Validate an explicit or generated local catalog id.
+pub fn validate_id(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            .unwrap_or(false)
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        bail!(
+            "invalid app id '{}' (expected lowercase slug [a-z0-9][a-z0-9-]*, max 64 chars)",
+            id
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_parsing_table() {
+        let gh = parse_target("RikkaApps/Shizuku").unwrap();
+        assert_eq!(gh.source, Source::Github);
+        assert_eq!(gh.repo, "RikkaApps/Shizuku");
+        assert_eq!(gh.asset_hint, None);
+
+        for input in [
+            "https://github.com/RikkaApps/Shizuku",
+            "https://github.com/RikkaApps/Shizuku/",
+            "https://github.com/RikkaApps/Shizuku.git",
+            "https://github.com/RikkaApps/Shizuku?tab=readme#top",
+            "https://github.com/RikkaApps/Shizuku/tree/master",
+            "https://github.com/RikkaApps/Shizuku/releases/tag/v13.6.0",
+            "https://github.com/RikkaApps/Shizuku/releases",
+            "github.com/RikkaApps/Shizuku",
+        ] {
+            let t = parse_target(input).unwrap_or_else(|e| panic!("{input}: {e:#}"));
+            assert_eq!(t.source, Source::Github, "{input}");
+            assert_eq!(t.repo, "RikkaApps/Shizuku", "{input}");
+            assert_eq!(t.asset_hint, None, "{input}");
+        }
+
+        let asset = parse_target(
+            "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0-release.apk?x=1#frag",
+        )
+        .unwrap();
+        assert_eq!(asset.repo, "RikkaApps/Shizuku");
+        assert_eq!(
+            asset.asset_hint.as_deref(),
+            Some("shizuku-v13.6.0-release.apk")
+        );
+
+        for input in [
+            "https://gitlab.com/AuroraOSS/AuroraStore",
+            "gitlab.com/AuroraOSS/AuroraStore",
+            "https://gitlab.com/AuroraOSS/AuroraStore.git",
+            "https://gitlab.com/AuroraOSS/AuroraStore/-/releases/4.8.6",
+            "https://gitlab.com/AuroraOSS/AuroraStore/-/tree/main?x=1",
+        ] {
+            let t = parse_target(input).unwrap_or_else(|e| panic!("{input}: {e:#}"));
+            assert_eq!(t.source, Source::Gitlab, "{input}");
+            assert_eq!(t.repo, "AuroraOSS/AuroraStore", "{input}");
+        }
+
+        let nested =
+            parse_target("https://gitlab.com/group/sub/project.name/-/releases/v1.0?x=1#y")
+                .unwrap();
+        assert_eq!(nested.source, Source::Gitlab);
+        assert_eq!(nested.repo, "group/sub/project.name");
+        assert_eq!(nested.asset_hint, None);
+
+        let gl_asset =
+            parse_target("https://gitlab.com/group/sub/app/-/releases/v1.0/downloads/app-1.0.apk")
+                .unwrap();
+        assert_eq!(gl_asset.repo, "group/sub/app");
+        assert_eq!(gl_asset.asset_hint.as_deref(), Some("app-1.0.apk"));
+
+        for bad in [
+            "",
+            "git@github.com:RikkaApps/Shizuku.git",
+            "ssh://git@github.com/RikkaApps/Shizuku",
+            "http://github.com/RikkaApps/Shizuku",
+            "ftp://github.com/RikkaApps/Shizuku",
+            "https://example.com/RikkaApps/Shizuku",
+            "https://gitlab.example.com/group/proj",
+            "https://github.com/onlyowner",
+            "https://gitlab.com/onlygroup",
+            "https://github.com/owner/../evil",
+            "https://gitlab.com/group/../evil",
+            "owner/repo/extra",
+            "example.com/owner/repo",
+            "owner/repo with space",
+            "https://github.com/owner/repo/releases/download/v1",
+            "https://github.com/@owner/repo",
+            "https://github.com:443/owner/repo",
+        ] {
+            let err = parse_target(bad).unwrap_err();
+            assert!(!format!("{err:#}").is_empty(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn channel_parsing() {
+        assert_eq!(parse_channel("stable").unwrap(), Channel::Stable);
+        assert_eq!(parse_channel("PRERELEASE").unwrap(), Channel::Prerelease);
+        assert!(parse_channel("beta").is_err());
+    }
+
+    fn asset(name: &str) -> AssetInfo {
+        AssetInfo {
+            name: name.to_string(),
+            size: Some(10),
+            url: format!("https://github.com/o/r/releases/download/v1/{}", name),
+            digest: None,
+            api_url: None,
+        }
+    }
+
+    #[test]
+    fn abi_token_detection() {
+        let cases = [
+            ("app-arm64-v8a.apk", Some("arm64-v8a")),
+            ("app_arm64.apk", Some("arm64-v8a")),
+            ("app-aarch64.apk", Some("arm64-v8a")),
+            ("app-armeabi-v7a.apk", Some("armeabi-v7a")),
+            ("app-armv7.apk", Some("armeabi-v7a")),
+            ("app-armeabi.apk", Some("armeabi-v7a")),
+            ("app-x86_64.apk", Some("x86_64")),
+            ("app-x86.apk", Some("x86")),
+            ("app-universal.apk", None),
+            ("app-arm64-v8a-release.apk", Some("arm64-v8a")),
+            ("app-arm64x.apk", None),
+            ("app-x86x.apk", None),
+        ];
+        for (name, want) in cases {
+            assert_eq!(abi_in_asset_name(name), want, "{name}");
+        }
+        assert_eq!(
+            abi_tokens_in_name("app-arm64-v8a-x86.apk"),
+            vec!["arm64-v8a", "x86"]
+        );
+        assert_eq!(abi_tokens_in_name("app-x86_64.apk"), vec!["x86_64"]);
+    }
+
+    #[test]
+    fn candidate_filter_and_ranking() {
+        let assets = vec![
+            asset("app-x86_64.apk"),
+            asset("app-debug.apk"),
+            asset("app-armeabi-v7a.apk"),
+            asset("app-arm64-v8a.apk"),
+            asset("app-symbols.apk"),
+            asset("app-universal.apk"),
+            asset("app.apk.sha256"),
+            asset("app.idsig"),
+            asset("notes.apk"),
+        ];
+        let dev = vec!["arm64-v8a".to_string(), "armeabi-v7a".to_string()];
+        let names: Vec<String> = apk_candidates(&assets, &dev)
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "app-universal.apk",
+                "notes.apk",
+                "app-arm64-v8a.apk",
+                "app-armeabi-v7a.apk"
+            ]
+        );
+        // Without a universal asset the primary ABI wins over secondary.
+        let assets2 = vec![asset("app-armeabi-v7a.apk"), asset("app-arm64-v8a.apk")];
+        let ranked = apk_candidates(&assets2, &dev);
+        assert_eq!(ranked[0].name, "app-arm64-v8a.apk");
+        // Any unsupported ABI token excludes the asset.
+        let mixed = vec![asset("app-arm64-v8a-x86.apk"), asset("app-universal.apk")];
+        let names: Vec<String> = apk_candidates(&mixed, &dev)
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, vec!["app-universal.apk"]);
+        // Stable order inside a rank, universal tie-break.
+        let assets3 = vec![asset("b.apk"), asset("a.apk")];
+        let ranked3 = apk_candidates(&assets3, &dev);
+        assert_eq!(ranked3[0].name, "b.apk");
+        assert_eq!(ranked3[1].name, "a.apk");
+        let assets4 = vec![asset("a.apk"), asset("a-universal.apk")];
+        let ranked4 = apk_candidates(&assets4, &dev);
+        assert_eq!(ranked4[0].name, "a-universal.apk");
+    }
+
+    #[test]
+    fn asset_glob_derivation_cases() {
+        assert_eq!(
+            derive_asset_glob("gem_wallet_universal_2.114.116.apk"),
+            "gem_wallet_universal_*.apk"
+        );
+        assert_eq!(
+            derive_asset_glob("shizuku-v13.6.0.r1086.2650830c-release.apk"),
+            "shizuku-*-release.apk"
+        );
+        assert_eq!(
+            derive_asset_glob("AuroraStore-4.8.6.apk"),
+            "AuroraStore-*.apk"
+        );
+        assert_eq!(derive_asset_glob("app-universal.apk"), "app-universal.apk");
+        assert_eq!(derive_asset_glob("app-2.apk"), "app-2.apk");
+    }
+
+    #[test]
+    fn asset_glob_resolution_ambiguous_falls_back_to_exact() {
+        let (glob, warn) = resolve_asset_glob(
+            "app-1.2.3.apk",
+            &["app-1.2.3.apk".to_string(), "app-1.2.4.apk".to_string()],
+        );
+        assert_eq!(glob, "app-1.2.3.apk");
+        assert!(warn.unwrap().contains("matches 2 assets"));
+        let (glob, warn) = resolve_asset_glob(
+            "app-1.2.3.apk",
+            &[
+                "app-1.2.3.apk".to_string(),
+                "app-1.2.3.apk.idsig".to_string(),
+            ],
+        );
+        // `.apk.idsig` is not matched by the `*.apk` glob.
+        assert_eq!(glob, "app-*.apk");
+        assert!(warn.is_none());
+    }
+
+    #[test]
+    fn slug_and_id_validation() {
+        assert_eq!(slugify_id("Gem Wallet"), "gem-wallet");
+        assert_eq!(slugify_id("  Shizuku!!  "), "shizuku");
+        assert_eq!(slugify_id("Яндекс"), "");
+        assert_eq!(slugify_id("A_B"), "a-b");
+        assert!(validate_id("my-app").is_ok());
+        assert!(validate_id("my_app").is_err());
+        assert!(validate_id("My-App").is_err());
+        assert!(validate_id("-bad").is_err());
+        assert!(validate_id("").is_err());
+    }
+}

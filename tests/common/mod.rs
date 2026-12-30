@@ -147,7 +147,7 @@ case "$url" in
     ;;
   https://github.com/*|https://gitlab.com/*)
     rest="${url#https://*/}"
-    base=$(basename "$rest")
+    base="${rest##*/}"
     if [ -f "$FAKE_DIR/downloads/$base" ]; then
       sz=$(wc -c < "$FAKE_DIR/downloads/$base" | tr -d ' ')
       printf 'HTTP/2 200\r\nContent-Length: %s\r\n\r\n' "$sz" > "$hdr"
@@ -592,6 +592,27 @@ exit 1
         serde_json::from_str(&text).unwrap()
     }
 
+    /// Write `<data>/local-catalog.json` directly (mode 0600).
+    pub fn write_local_catalog(&self, apps: &[serde_json::Value]) -> PathBuf {
+        fs::create_dir_all(&self.data).unwrap();
+        let doc = serde_json::json!({
+            "schema": 1,
+            "name": "local catalog",
+            "apps": apps,
+        });
+        let path = self.data.join("local-catalog.json");
+        let mut data = serde_json::to_vec_pretty(&doc).unwrap();
+        data.push(b'\n');
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    pub fn read_local_catalog(&self) -> serde_json::Value {
+        let text = fs::read_to_string(self.data.join("local-catalog.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
     pub fn read_available(&self) -> serde_json::Value {
         let text = fs::read_to_string(self.data.join("available.json")).unwrap();
         serde_json::from_str(&text).unwrap()
@@ -775,6 +796,21 @@ pub fn gl_release_json(
             "sources": [{"format": "zip", "url": "https://gitlab.com/g/p/-/archive/v1/p-v1.zip"}]
         }
     })
+}
+
+pub fn badging_labeled(
+    package: &str,
+    version_code: i64,
+    version_name: &str,
+    label: &str,
+    min_sdk: u32,
+    native: &[&str],
+) -> String {
+    format!(
+        "{}application-label:'{}'\n",
+        badging_text(package, version_code, version_name, min_sdk, native, None),
+        label
+    )
 }
 
 pub fn badging_text(
