@@ -180,8 +180,8 @@ apkpm add https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku
    `prerelease` allows them) and caches the release data in `available.json`, so
    `check` works immediately without a separate `update`.
 2. **Candidate filtering/ranking**: only `*.apk` files are considered;
-   `.idsig`/`.aab` and debug/symbols/mapping/sources/sha256/checksums artifacts
-   are ignored. APKs whose name carries an ABI absent from the device
+   `.idsig`/`.aab` and debug/symbols/mapping/sources/sha256/checksum(s)
+   artifacts are ignored. APKs whose name carries an ABI absent from the device
    (`arm64-v8a`/`arm64`/`aarch64`, `armeabi-v7a`/`armv7`/`armeabi`, `x86_64`,
    `x86`) are dropped. Remaining candidates are ranked: no ABI token
    (universal), primary device ABI, secondary ABI, other; names containing
@@ -195,8 +195,11 @@ apkpm add https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku
    progress/digest/size/redirect-validated path, then verified with `aapt2`
    (package, versionCode/versionName, minSdk, native ABI) and its signing
    certificate is extracted. Package names must be valid; minSdk must fit the
-   device; native code (when present) must match a device ABI. Nothing is saved
-   on failure; temporary files are removed.
+   device; native code (when present) must match a device ABI. Failures during
+   download, verification and entry preparation happen before the catalog entry
+   is written; temporary files are removed. (The local-catalog, release-cache
+   and available-cache writes themselves are separate atomic file writes, not a
+   single transaction.)
 5. **Compare with installed**: not installed → `not installed (fresh install)`;
    same certificate → `current`, `upgrade <old> -> <new>` or `downgrade <old> ->
    <new>` (installing a downgrade needs `--allow-downgrade`); different
@@ -209,10 +212,12 @@ apkpm add https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku
    repository name); `name` from `--name`, APK label or repo; `package`/`repo`/
    `source` from the APK and target; `asset` derived from the selected file name
    by replacing the version-like token with `*` (for example
-   `shizuku-v13.6.0.r1086.2650830c-release.apk` → `shizuku-*-release.apk`). If
-   the derived glob matches more than one asset in the release (or none
-   uniquely), the exact file name is used and a warning is printed; `--asset`
-   can be used to choose a pattern. `exclude: []`, `channel` from the flag,
+   `shizuku-v13.6.0.r1086.2650830c-release.apk` → `shizuku-*-release.apk`).
+   fnmatch metacharacters in the literal parts are escaped; if the derived glob
+   has no alphanumeric literal before `*` (for example `*.apk` from
+   `1.2.3.apk`) or matches more than one asset in the release (or none
+   uniquely), the exact escaped file name is used and a warning is printed;
+   `--asset` can be used to choose a pattern. `exclude: []`, `channel` from the flag,
    default `version_regex` (omitted), `splits: false`, `enabled: true`, and
    `cert_sha256` from the downloaded APK.
 7. The entry is written to the **local catalog**
@@ -229,28 +234,51 @@ app is only reinstalled with `--reinstall`), `--force`, `--reinstall`,
 
 ### Removing an app: `remove` vs `uninstall`
 
-`apkpm remove APP [--uninstall] [--keep-data] [--yes]` is the reverse of `add`:
+`apkpm remove APP [--uninstall] [--keep-data | --delete-data] [--yes]` is the
+reverse of `add`:
 
 - If APP (id or package) is in the **local catalog**, its entry is deleted from
   `local-catalog.json` (the file stays with `apps: []` when the last entry is
   removed). Catalog pins in `state.json` are not touched.
 - If the package is installed on the device: `--uninstall` uninstalls it without
-  asking (passing `--keep-data` as `-k`); otherwise a TTY asks `Also uninstall
-  <pkg> from the device? [y/N]` (default No). `-y/--yes` chooses the default
-  (No: remove the entry only). In non-TTY mode without `--uninstall` the app is
-  left installed and a hint is printed:
-  `app left installed (use --uninstall or 'apkpm uninstall <app>')`.
-  If uninstalling fails, the command exits 1 and explicitly reports that the
+  asking; otherwise a TTY asks `Also uninstall <pkg> from the device? [y/N]`
+  (default No). `-y/--yes` chooses the default (No: remove the entry only). In
+  non-TTY mode without `--uninstall` the app is left installed and a hint is
+  printed: `app left installed (use --uninstall or 'apkpm uninstall <app>')`.
+  `--delete-data` does **not** imply `--uninstall` (same as `--keep-data`):
+  use `--uninstall --delete-data` together.
+- When uninstalling, data handling defaults to **keep** (`-k`): `--keep-data`
+  and `--delete-data` are mutually exclusive (both together is a clap usage
+  error, exit 2). On a real TTY without either flag or `-y`, a menu is shown:
+
+  ```
+  Uninstall <package>
+    1) Uninstall the app and delete its data
+    2) Uninstall the app only, keep its data
+  Choose [1-2] [2]:
+  ```
+
+  Enter (or `2`) keeps data, `1` deletes it, invalid input repeats. `-y/--yes`
+  and non-TTY mode choose the default (keep). With `--uninstall` on a TTY
+  without `-y` there is no separate uninstall question, only this data menu
+  (unless a flag was given). If selecting data handling fails (for example EOF),
+  the command exits 1 and reports that the catalog entry was already removed.
+- If uninstalling fails, the command exits 1 and explicitly reports that the
   catalog entry was already removed.
 - If the app belongs to an external repository, `remove` refuses with
   `'<id>' is provided by repository '<repo>'; remove the repository with
   'apkpm repo remove <repo>'`. Unknown apps get a hint to use
   `apkpm uninstall <app>`.
 
-`apkpm uninstall APP [--keep-data] [-y]` only uninstalls an installed package
-(APP may be a catalog id/package or a raw package name). It lets the backend
-uninstall and verifies the package is gone; it never touches the local or
-external catalogs or the state pins.
+`apkpm uninstall APP [--keep-data | --delete-data] [-y]` only uninstalls an
+installed package (APP may be a catalog id/package or a raw package name). On a
+TTY without `-y` it asks `Proceed? [y/N]` first (default No: `Aborted.`, exit 0),
+then asks the data-handling question above unless a flag was given; `-y` and
+non-TTY mode skip prompts and default to keeping data. A raw package name that
+is not in any catalog is accepted only in a TTY or with `-y`; in non-TTY mode
+without `-y` the command fails before touching the backend and asks to re-run
+with `-y`. Uninstall verifies the package is gone and never touches local or
+external catalogs or state pins.
 
 ## Commands
 
@@ -263,8 +291,8 @@ external catalogs or the state pins.
 | `apkpm info APP` | Source/repository, package, installed version and certificate, available tag/assets/digests, pin (catalog/state), backups, status. |
 | `apkpm upgrade [APP ...]` | Upgrade all enabled apps (or the named ids/packages). Flags: `--dry-run`, `--allow-downgrade`, `--reinstall`. |
 | `apkpm install APP` | Install a catalog app, or upgrade it when already installed. Flags: `--reinstall`, `--allow-downgrade`. |
-| `apkpm remove APP [--uninstall] [--keep-data] [--yes]` | Remove the local catalog entry (reverse of `add`); if installed, ask whether to uninstall (or `--uninstall` without asking; `--keep-data` passes `-k`). External-repo and unknown apps are refused with hints. |
-| `apkpm uninstall APP [--keep-data] [-y]` | Uninstall an installed app only (catalog id/package or raw package name); leaves catalogs and state pins untouched. |
+| `apkpm remove APP [--uninstall] [--keep-data \| --delete-data] [--yes]` | Remove the local catalog entry (reverse of `add`); if installed, ask whether to uninstall (or `--uninstall` without asking) and then choose keep/delete data (default keep; `--delete-data` requires `--uninstall` to take effect). External-repo and unknown apps are refused with hints. |
+| `apkpm uninstall APP [--keep-data \| --delete-data] [-y]` | Uninstall an installed app only (catalog id/package, or raw package name in TTY/with `-y`); default keep data; leaves catalogs and state pins untouched. |
 | `apkpm rollback APP` | Reinstall an APK from `backups/` (certificate must match the pin, installs with `-r -d`). Flag: `--to VERSIONCODE`. |
 | `apkpm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `repo list` shows `builtin`, `local` (user) and configured repositories; `repo remove NAME` removes an external one (`builtin` and `local` cannot be removed). |
 | `apkpm doctor` | PASS/FAIL checks: version, aapt2, device SDK/ABIs, `pm` queries, rish+dex, ghostlock/su/shizuku probes, selected backend, GitHub token/rate limit, catalog. Exit 1 on critical failures. |
@@ -275,7 +303,7 @@ Global flags: `-v/--verbose`, `-q/--quiet` (suppresses progress and step lines; 
 
 Exit codes: `0` success, `1` runtime failure, `2` usage error (clap).
 
-Interactive confirmation: on a real TTY (stdin+stdout), mutating transactions ask `Proceed? [y/N]` (default No) unless `-y/--yes` is given. In non-TTY contexts (pipes, `run-as` scripts) no prompt is shown and the command proceeds. `--dry-run` never prompts, never downloads, never takes the lock, and always prints plain text.
+Interactive confirmation: on a real TTY (stdin+stdout), mutating transactions ask `Proceed? [y/N]` (default No) unless `-y/--yes` is given; in non-TTY contexts (pipes, `run-as` scripts) no prompt is shown and the command proceeds. Exceptions: `apkpm add` may show a numbered asset menu for multiple candidates on a TTY (non-TTY without `--asset`/`-y` errors with a hint); `apkpm remove` asks `Also uninstall <pkg> from the device? [y/N]` (default No) only when uninstalling a local-catalog app without `--uninstall`/`-y`; when an uninstall proceeds, `remove`/`uninstall` ask the data-handling menu `Choose [1-2] [2]` unless `--keep-data`/`--delete-data`/`-y` is given (non-TTY defaults to keep); `apkpm uninstall` first asks `Proceed? [y/N]` on a TTY without `-y` and refuses raw non-catalog packages in non-TTY mode unless `-y` is given. `--dry-run` never prompts, never downloads, never takes the lock, and always prints plain text.
 
 ## Semantics
 
@@ -314,8 +342,10 @@ entries while keeping the file with `apps: []`). External repositories added
 with `apkpm repo add` come after it. Duplicate ids/packages from later sources
 are ignored with a warning (the first, local or builtin entry wins).
 `repo list` shows `local (user) N` when the local catalog exists; `local` is
-reserved and `repo add local` / `repo remove local` are rejected (`repo remove
-local` points to `apkpm remove <app>`). Use `apkpm add` for one app at a time,
+reserved and `repo add local` is rejected. `repo remove local` refuses with a
+pointer to `apkpm remove <app>` unless a legacy config entry named `local`
+exists (then only that config entry and its cache are removed, and
+`local-catalog.json` is untouched). Use `apkpm add` for one app at a time,
 `apkpm remove` / `apkpm uninstall` for the reverse flow, and `apkpm repo add` /
 `repo remove` for full external catalogs.
 
@@ -512,6 +542,7 @@ Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish i
 - `apkpm add` in non-TTY mode with multiple candidate assets requires `--asset '<glob>'` or `-y` (top-ranked asset); interactive selection needs a real TTY.
 - The generated catalog entry pins the signing certificate of the downloaded APK. If that differs from the installed app, `add` refuses unless `--force` is given, and later installs/upgrades fail with `SIGNATURE_MISMATCH` until the app is reinstalled with the new signer.
 - `apkpm remove` only removes entries from the local catalog; apps from external repositories are managed through `apkpm repo remove <repo>`.
+- Data handling (`--keep-data`/`--delete-data`, default keep) and interactive prompts require a TTY; scripts should pass the flags explicitly. A raw package name in `apkpm uninstall` (not present in any catalog) requires a TTY or `-y`.
 
 ## License
 

@@ -20,22 +20,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--allow-downgrade`.
 - Local catalog (`<data>/local-catalog.json`, schema 1, mode 600, atomic
   writes), loaded after `builtin` and before external `repos`, shown as
-  `local (user)` in `repo list` and counted by `doctor`. `repo add local` and
-  `repo remove local` are rejected.
-- `apkpm uninstall APP [--keep-data] [-y]`: uninstall-only command (catalog
-  id/package or raw package name), verifying removal and leaving catalogs and
-  state pins untouched.
+  `local (user)` in `repo list` and counted by `doctor`. `repo add local` is
+  rejected; `repo remove local` only removes a legacy config entry named
+  `local` (and its cache) without touching `local-catalog.json`.
+- `apkpm uninstall APP [--keep-data | --delete-data] [-y]`: uninstall-only
+  command (catalog id/package, or raw package name in a TTY/with `-y`),
+  verifying removal and leaving catalogs and state pins untouched. Default is
+  to keep app data (`-k`); `--keep-data`/`--delete-data` conflict (clap exit 2).
 - `check`/`list` warn with `SIGNATURE_MISMATCH` when an installed certificate
   differs from the catalog pin.
+- Interactive data-handling menu on a TTY when uninstalling without
+  `--keep-data`/`--delete-data`/`-y`: `Choose [1-2] [2]` (1 deletes data,
+  2/Enter keeps data); `-y` and non-TTY default to keep.
 
 ### Changed
 
-- `apkpm remove APP [--uninstall] [--keep-data] [--yes]` is now the reverse of
-  `add`: it removes the entry from the local catalog and, if the package is
-  installed, asks on a TTY whether to uninstall it (`--uninstall` does so
-  without asking; `-y` accepts the default No). It refuses apps from external
-  repositories with a `repo remove` hint.
-- Version bumped to 0.2.0; test suite now 208 tests.
+- `apkpm remove APP [--uninstall] [--keep-data | --delete-data] [--yes]` is now
+  the reverse of `add`: it removes the entry from the local catalog and, if the
+  package is installed, asks on a TTY whether to uninstall it (`--uninstall`
+  does so without asking; `-y` accepts the default No). `--delete-data` requires
+  `--uninstall` to take effect. It refuses apps from external repositories with
+  a `repo remove` hint.
+- Version bumped to 0.2.0; test suite now 221 tests.
 
 ## [0.1.0] - 2026-12-28
 

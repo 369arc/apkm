@@ -483,7 +483,7 @@ fn rish_uninstall_rejects_success_with_bad_rc() {
     assert_state_untouched(&env, &mock_before);
     let log = fs::read_to_string(env.files_dir.join("rish.log")).unwrap();
     assert!(
-        log.contains("cmd package uninstall --user 0 'com.example.testapp'"),
+        log.contains("cmd package uninstall --user 0 -k 'com.example.testapp'"),
         "{log}"
     );
     // Still installed: removing again still reaches the backend (not "not installed").

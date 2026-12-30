@@ -287,6 +287,16 @@ fn add_installed_different_cert_requires_force() {
     let s = TestEnv::stdout(&out);
     assert!(s.contains("certificate mismatch"), "{s}");
     assert!(s.contains("SIGNATURE_MISMATCH"), "{s}");
+    assert!(
+        s.contains(
+            "next: reinstall shizuku manually from the new signer, then apkpm install shizuku"
+        ),
+        "{s}"
+    );
+    assert!(
+        !s.contains("next: apkpm install shizuku"),
+        "cert mismatch must not suggest plain install: {s}"
+    );
     let local = env.read_local_catalog();
     assert_eq!(local["apps"][0]["cert_sha256"], new_cert);
     assert!(env.data.join("local-catalog.json").is_file());
@@ -1082,4 +1092,427 @@ fn add_validation_and_target_errors_leave_nothing_saved() {
     );
     assert!(!env.data.join("local-catalog.json").exists());
     assert!(!env.data.join("available.json").exists());
+}
+
+#[test]
+fn add_asset_glob_applies_common_candidate_filter() {
+    let env = TestEnv::new();
+    let files = [
+        ("app-debug-1.0.0.apk", 0x91u8),
+        ("app-release-1.0.0.apk", 0x92u8),
+    ];
+    let mut specs: Vec<(String, u64, String, Option<String>)> = Vec::new();
+    let mut certs = Vec::new();
+    for (name, seed) in files {
+        let (apk, sha, cert) = apk_fixture(
+            &env,
+            name,
+            "com.example.filter",
+            10,
+            "1.0.0",
+            "Filter",
+            seed,
+            &["arm64-v8a"],
+            24,
+        );
+        certs.push(cert);
+        let url = gh_url("example/filter", "v1.0.0", name);
+        specs.push((
+            name.to_string(),
+            apk.len() as u64,
+            url,
+            Some(format!("sha256:{}", sha)),
+        ));
+    }
+    let refs: Vec<(&str, u64, &str, Option<&str>)> = specs
+        .iter()
+        .map(|(n, s, u, d)| (n.as_str(), *s, u.as_str(), d.as_deref()))
+        .collect();
+    env.write_latest("example/filter", "v1.0.0", &refs, None);
+
+    // `*.apk` matches debug + release, the common filter keeps only release.
+    let out = env.run(&["add", "example/filter", "--asset", "*.apk", "-y"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let av = env.read_available();
+    assert_eq!(
+        av["apps"]["filter"]["selected"][0]["name"],
+        "app-release-1.0.0.apk"
+    );
+    let local = env.read_local_catalog();
+    assert_eq!(local["apps"][0]["cert_sha256"], certs[1]);
+    assert_ne!(certs[0], certs[1]);
+
+    // A glob that only matches filtered-out assets errors with those names.
+    for (repo, name, seed) in [
+        ("example/dbg", "app-debug-1.0.0.apk", 0x93u8),
+        ("example/x86", "app-x86_64-1.0.0.apk", 0x94u8),
+    ] {
+        let env = TestEnv::new();
+        let (apk, sha, _) = apk_fixture(
+            &env,
+            name,
+            "com.example.filtered",
+            10,
+            "1.0.0",
+            "Filtered",
+            seed,
+            &["arm64-v8a"],
+            24,
+        );
+        let url = gh_url(repo, "v1.0.0", name);
+        env.write_latest(
+            repo,
+            "v1.0.0",
+            &[(
+                name,
+                apk.len() as u64,
+                &url,
+                Some(&format!("sha256:{}", sha)),
+            )],
+            None,
+        );
+        let glob = if name.contains("debug") {
+            "*debug*.apk"
+        } else {
+            "*x86*.apk"
+        };
+        let out = env.run(&["add", repo, "--asset", glob, "-y"]);
+        assert_eq!(out.status.code(), Some(1), "{}", TestEnv::stdout(&out));
+        let err = TestEnv::stderr(&out);
+        assert!(err.contains("after filtering"), "{err}");
+        assert!(err.contains(name), "{err}");
+        assert!(!env.data.join("local-catalog.json").exists());
+    }
+}
+
+#[test]
+fn add_url_hint_on_filtered_asset_warns_and_falls_back() {
+    for hint in [
+        "app-debug-1.0.0.apk",
+        "app-x86_64-1.0.0.apk",
+        "app-arm64-v8a-1.0.0.apk",
+    ] {
+        let env = TestEnv::new();
+        let files = [
+            ("app-debug-1.0.0.apk", 0xA1u8),
+            ("app-x86_64-1.0.0.apk", 0xA2u8),
+            ("app-arm64-v8a-1.0.0.apk", 0xA3u8),
+        ];
+        let mut specs: Vec<(String, u64, String, Option<String>)> = Vec::new();
+        let mut arm_cert = String::new();
+        for (name, seed) in files {
+            let (apk, sha, cert) = apk_fixture(
+                &env,
+                name,
+                "com.example.hint",
+                10,
+                "1.0.0",
+                "Hint",
+                seed,
+                &["arm64-v8a"],
+                24,
+            );
+            if name.contains("arm64") {
+                arm_cert = cert;
+            }
+            let url = gh_url("example/hint", "v1.0.0", name);
+            specs.push((
+                name.to_string(),
+                apk.len() as u64,
+                url,
+                Some(format!("sha256:{}", sha)),
+            ));
+        }
+        let refs: Vec<(&str, u64, &str, Option<&str>)> = specs
+            .iter()
+            .map(|(n, s, u, d)| (n.as_str(), *s, u.as_str(), d.as_deref()))
+            .collect();
+        env.write_latest("example/hint", "v1.0.0", &refs, None);
+        let target = format!(
+            "https://github.com/example/hint/releases/download/v1.0.0/{}",
+            hint
+        );
+        let out = env.run(&["add", &target]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "hint {hint}: stdout:\n{}\nstderr:\n{}",
+            TestEnv::stdout(&out),
+            TestEnv::stderr(&out)
+        );
+        let s = TestEnv::stdout(&out);
+        if hint != "app-arm64-v8a-1.0.0.apk" {
+            assert!(
+                s.contains("from the URL is not usable for this device"),
+                "{hint}: {s}"
+            );
+            assert!(s.contains("choosing from other APK assets"), "{hint}: {s}");
+        } else {
+            assert!(s.contains("Using asset from URL"), "{hint}: {s}");
+        }
+        let av = env.read_available();
+        assert_eq!(
+            av["apps"]["hint"]["selected"][0]["name"], "app-arm64-v8a-1.0.0.apk",
+            "{hint}"
+        );
+        let local = env.read_local_catalog();
+        assert_eq!(local["apps"][0]["cert_sha256"], arm_cert, "{hint}");
+    }
+}
+
+#[test]
+fn add_riscv64_assets_are_filtered_and_ranked_after_arm() {
+    let env = TestEnv::new();
+    let files = [
+        ("app-riscv64-1.0.0.apk", 0xB1u8),
+        ("app-arm64-v8a-1.0.0.apk", 0xB2u8),
+    ];
+    let mut specs: Vec<(String, u64, String, Option<String>)> = Vec::new();
+    let mut arm_cert = String::new();
+    for (name, seed) in files {
+        let (apk, sha, cert) = apk_fixture(
+            &env,
+            name,
+            "com.example.riscv",
+            10,
+            "1.0.0",
+            "Riscv",
+            seed,
+            &["arm64-v8a"],
+            24,
+        );
+        if name.contains("arm64") {
+            arm_cert = cert;
+        }
+        let url = gh_url("example/riscv", "v1.0.0", name);
+        specs.push((
+            name.to_string(),
+            apk.len() as u64,
+            url,
+            Some(format!("sha256:{}", sha)),
+        ));
+    }
+    let refs: Vec<(&str, u64, &str, Option<&str>)> = specs
+        .iter()
+        .map(|(n, s, u, d)| (n.as_str(), *s, u.as_str(), d.as_deref()))
+        .collect();
+    env.write_latest("example/riscv", "v1.0.0", &refs, None);
+    let out = env.run(&["add", "example/riscv", "-y"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let av = env.read_available();
+    assert_eq!(
+        av["apps"]["riscv"]["selected"][0]["name"],
+        "app-arm64-v8a-1.0.0.apk"
+    );
+    let local = env.read_local_catalog();
+    assert_eq!(local["apps"][0]["cert_sha256"], arm_cert);
+
+    // Only riscv64 -> no compatible APK.
+    let env = TestEnv::new();
+    let name = "app-riscv64-1.0.0.apk";
+    let (apk, sha, _) = apk_fixture(
+        &env,
+        name,
+        "com.example.onlyriscv",
+        10,
+        "1.0.0",
+        "OnlyRiscv",
+        0xB3,
+        &["arm64-v8a"],
+        24,
+    );
+    let url = gh_url("example/onlyriscv", "v1.0.0", name);
+    env.write_latest(
+        "example/onlyriscv",
+        "v1.0.0",
+        &[(
+            name,
+            apk.len() as u64,
+            &url,
+            Some(&format!("sha256:{}", sha)),
+        )],
+        None,
+    );
+    let out = env.run(&["add", "example/onlyriscv"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(err.contains("no compatible APK assets"), "{err}");
+    assert!(err.contains(name), "{err}");
+    assert!(!env.data.join("local-catalog.json").exists());
+}
+
+#[test]
+fn add_readd_cert_change_requires_force_and_repo_change_warns() {
+    let env = TestEnv::new();
+    let publish = |repo: &str, seed: u8| -> String {
+        let name = "repin-1.0.0.apk";
+        let (apk, sha, cert) = apk_fixture(
+            &env,
+            name,
+            "com.example.repin",
+            10,
+            "1.0.0",
+            "Repin",
+            seed,
+            &["arm64-v8a"],
+            24,
+        );
+        let url = gh_url(repo, "v1.0.0", name);
+        env.write_latest(
+            repo,
+            "v1.0.0",
+            &[(
+                name,
+                apk.len() as u64,
+                &url,
+                Some(&format!("sha256:{}", sha)),
+            )],
+            None,
+        );
+        cert
+    };
+    let cert_old = publish("example/one", 0xC1);
+    let out = env.run(&["add", "example/one"]);
+    assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
+    let local_before = fs::read(env.data.join("local-catalog.json")).unwrap();
+    let avail_before = fs::read(env.data.join("available.json")).unwrap();
+
+    // Same package, different certificate pin, different repo, not installed.
+    let cert_new = publish("example/two", 0xC2);
+    assert_ne!(cert_old, cert_new);
+    let out = env.run(&["add", "example/two"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(err.contains("different certificate pin"), "{err}");
+    assert!(err.contains(&cert_old) && err.contains(&cert_new), "{err}");
+    assert!(err.contains("example/one"), "{err}");
+    assert_eq!(
+        fs::read(env.data.join("local-catalog.json")).unwrap(),
+        local_before
+    );
+    assert_eq!(
+        fs::read(env.data.join("available.json")).unwrap(),
+        avail_before
+    );
+
+    // --force replaces the pin and warns about both pin and repo changes.
+    let out = env.run(&["add", "example/two", "--force"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    assert!(s.contains("replacing local certificate pin"), "{s}");
+    assert!(s.contains("changes repository"), "{s}");
+    let local = env.read_local_catalog();
+    assert_eq!(local["apps"][0]["cert_sha256"], cert_new);
+    assert_eq!(local["apps"][0]["repo"], "example/two");
+
+    // Same certificate, different repo -> warning, success.
+    let env2 = TestEnv::new();
+    let cert = {
+        let name = "same-1.0.0.apk";
+        let (apk, sha, cert) = apk_fixture(
+            &env2,
+            name,
+            "com.example.samecert",
+            10,
+            "1.0.0",
+            "SameCert",
+            0xC3,
+            &["arm64-v8a"],
+            24,
+        );
+        for repo in ["example/one", "example/two"] {
+            let url = gh_url(repo, "v1.0.0", name);
+            env2.write_latest(
+                repo,
+                "v1.0.0",
+                &[(
+                    name,
+                    apk.len() as u64,
+                    &url,
+                    Some(&format!("sha256:{}", sha)),
+                )],
+                None,
+            );
+        }
+        cert
+    };
+    let out = env2.run(&["add", "example/one"]);
+    assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
+    let out = env2.run(&["add", "example/two"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    assert!(s.contains("changes repository"), "{s}");
+    let local = env2.read_local_catalog();
+    assert_eq!(local["apps"][0]["repo"], "example/two");
+    assert_eq!(local["apps"][0]["cert_sha256"], cert);
+}
+
+#[test]
+fn add_corrupt_available_fails_before_local_or_release_cache_writes() {
+    let env = TestEnv::new();
+    let _cert = setup_shizuku(&env, 1086);
+    let out = env.run(&["add", "RikkaApps/Shizuku"]);
+    assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
+    let local_path = env.data.join("local-catalog.json");
+    let cache_path = env.data.join("cache/releases/RikkaApps__Shizuku.json");
+    let local_before = fs::read(&local_path).unwrap();
+    let cache_before = fs::read(&cache_path).unwrap();
+
+    // Publish a newer release, then corrupt available.json.
+    let name = "shizuku-v13.7.0-release.apk";
+    let (apk, sha, _) = apk_fixture(
+        &env,
+        name,
+        "moe.shizuku.privileged.api",
+        1087,
+        "13.7.0",
+        "Shizuku",
+        0x11,
+        &["arm64-v8a", "armeabi-v7a"],
+        24,
+    );
+    let url = gh_url("RikkaApps/Shizuku", "v13.7.0", name);
+    env.write_latest(
+        "RikkaApps/Shizuku",
+        "v13.7.0",
+        &[(
+            name,
+            apk.len() as u64,
+            &url,
+            Some(&format!("sha256:{}", sha)),
+        )],
+        Some("\"shizuku-e2\""),
+    );
+    fs::write(env.data.join("available.json"), b"{not valid json").unwrap();
+
+    let out = env.run(&["add", "RikkaApps/Shizuku"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(err.contains("invalid available cache JSON"), "{err}");
+    assert_eq!(fs::read(&local_path).unwrap(), local_before);
+    assert_eq!(fs::read(&cache_path).unwrap(), cache_before);
 }

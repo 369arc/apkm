@@ -55,8 +55,13 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             app,
             uninstall,
             keep_data,
-        } => ops::cmd_remove(&mut ctx, &app, uninstall, keep_data),
-        Cmd::Uninstall { app, keep_data } => ops::cmd_uninstall(&mut ctx, &app, keep_data),
+            delete_data,
+        } => ops::cmd_remove(&mut ctx, &app, uninstall, keep_data, delete_data),
+        Cmd::Uninstall {
+            app,
+            keep_data,
+            delete_data,
+        } => ops::cmd_uninstall(&mut ctx, &app, keep_data, delete_data),
         Cmd::Rollback { app, to } => ops::cmd_rollback(&mut ctx, &app, to),
         Cmd::Add {
             target,

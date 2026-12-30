@@ -254,6 +254,8 @@ fn canonical_abi(s: &str) -> String {
         "armeabi-v7a" | "armeabi_v7a" | "armv7" | "armeabi" => "armeabi-v7a".to_string(),
         "x86_64" | "x86-64" => "x86_64".to_string(),
         "x86" => "x86".to_string(),
+        "riscv64" | "riscv" => "riscv64".to_string(),
+        "mips64" | "mips" => "mips64".to_string(),
         _ => lower.replace('-', "_"),
     }
 }
@@ -270,6 +272,10 @@ const ABI_ALIASES: &[(&str, &str)] = &[
     ("arm64", "arm64-v8a"),
     ("armv7", "armeabi-v7a"),
     ("armeabi", "armeabi-v7a"),
+    ("riscv64", "riscv64"),
+    ("mips64", "mips64"),
+    ("riscv", "riscv64"),
+    ("mips", "mips64"),
     ("x86", "x86"),
 ];
 
@@ -394,11 +400,12 @@ pub fn rank_assets(assets: Vec<AssetInfo>, device_abis: &[String]) -> Vec<AssetI
     indexed.into_iter().map(|(_, a)| a).collect()
 }
 
-/// Filter release assets down to APK candidates compatible with the device's
-/// ABI list and rank them with [`rank_assets`].
-pub fn apk_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<AssetInfo> {
+/// Common candidate filter shared by auto-selection, `--asset` and URL asset
+/// hints: only application APKs whose ABI tokens are all supported by the
+/// device.
+pub fn filter_device_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<AssetInfo> {
     let device_set: Vec<String> = device_abis.iter().map(|a| canonical_abi(a)).collect();
-    let filtered: Vec<AssetInfo> = assets
+    assets
         .iter()
         .filter(|a| is_candidate_apk(&a.name))
         .filter(|a| {
@@ -406,8 +413,13 @@ pub fn apk_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<Asset
             tokens.is_empty() || tokens.iter().all(|t| device_set.iter().any(|d| d == t))
         })
         .cloned()
-        .collect();
-    rank_assets(filtered, device_abis)
+        .collect()
+}
+
+/// Filter release assets down to APK candidates compatible with the device's
+/// ABI list and rank them with [`rank_assets`].
+pub fn apk_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<AssetInfo> {
+    rank_assets(filter_device_candidates(assets, device_abis), device_abis)
 }
 
 // ---- asset glob derivation -------------------------------------------
@@ -422,23 +434,67 @@ fn version_token_regex() -> &'static Regex {
     })
 }
 
-/// Derive a release asset glob from the selected file name by replacing the
-/// version-like token with `*` (exact name when there is no version token).
-pub fn derive_asset_glob(file_name: &str) -> String {
-    if version_token_regex().is_match(file_name) {
-        version_token_regex()
-            .replacen(file_name, 1, "*")
-            .into_owned()
-    } else {
-        file_name.to_string()
+/// Escape fnmatch metacharacters (`\`, `*`, `?`, `[`, `]`) so a literal
+/// asset file name can be stored in a catalog glob.
+pub fn escape_fnmatch_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
     }
+    out
+}
+
+fn derive_asset_glob_inner(file_name: &str) -> (String, bool) {
+    let exact = escape_fnmatch_literal(file_name);
+    let Some(m) = version_token_regex().find(file_name) else {
+        return (exact, false);
+    };
+    let prefix = &file_name[..m.start()];
+    let suffix = &file_name[m.end()..];
+    if !prefix.chars().any(|c| c.is_ascii_alphanumeric()) {
+        // Too broad (for example `*.apk` from `1.2.3.apk`): reject it.
+        return (exact, true);
+    }
+    (
+        format!(
+            "{}*{}",
+            escape_fnmatch_literal(prefix),
+            escape_fnmatch_literal(suffix)
+        ),
+        false,
+    )
+}
+
+fn raw_derived_glob(file_name: &str) -> Option<String> {
+    version_token_regex()
+        .find(file_name)
+        .map(|m| format!("{}*{}", &file_name[..m.start()], &file_name[m.end()..]))
+}
+
+/// Derive a release asset glob from the selected file name by replacing the
+/// version-like token with `*` (exact escaped name when there is no version
+/// token or when the derived glob would be too broad).
+pub fn derive_asset_glob(file_name: &str) -> String {
+    derive_asset_glob_inner(file_name).0
 }
 
 /// Derive the glob and verify it matches the selected asset and exactly one
-/// asset in the current release. If it matches more than one asset, fall back
-/// to the exact file name and return a warning.
+/// asset in the current release. If it matches more than one asset (or is too
+/// broad), fall back to the escaped exact file name and return a warning.
 pub fn resolve_asset_glob(file_name: &str, release_names: &[String]) -> (String, Option<String>) {
-    let glob = derive_asset_glob(file_name);
+    let explicit = escape_fnmatch_literal(file_name);
+    let (glob, too_broad) = derive_asset_glob_inner(file_name);
+    if too_broad {
+        let raw = raw_derived_glob(file_name).unwrap_or_else(|| file_name.to_string());
+        let warn = format!(
+            "derived asset glob '{}' is too broad (no literal prefix before '*'); using exact file name '{}'",
+            raw, file_name
+        );
+        return (explicit, Some(warn));
+    }
     let selected_matches = catalog::fnmatch(&glob, file_name);
     let count = release_names
         .iter()
@@ -448,17 +504,19 @@ pub fn resolve_asset_glob(file_name: &str, release_names: &[String]) -> (String,
         return (glob, None);
     }
     if count > 1 {
+        let raw = raw_derived_glob(file_name).unwrap_or_else(|| glob.clone());
         let warn = format!(
             "derived asset glob '{}' matches {} assets in this release; using exact file name '{}' (use --asset to choose a pattern)",
-            glob, count, file_name
+            raw, count, file_name
         );
-        return (file_name.to_string(), Some(warn));
+        return (explicit, Some(warn));
     }
+    let raw = raw_derived_glob(file_name).unwrap_or_else(|| glob.clone());
     let warn = format!(
         "derived asset glob '{}' does not uniquely match the selected asset; using exact file name '{}'",
-        glob, file_name
+        raw, file_name
     );
-    (file_name.to_string(), Some(warn))
+    (explicit, Some(warn))
 }
 
 /// Turn an application label (or repository name) into a local catalog id
@@ -632,6 +690,8 @@ mod tests {
             vec!["arm64-v8a", "x86"]
         );
         assert_eq!(abi_tokens_in_name("app-x86_64.apk"), vec!["x86_64"]);
+        assert_eq!(abi_tokens_in_name("app-riscv64.apk"), vec!["riscv64"]);
+        assert_eq!(abi_tokens_in_name("app-mips64.apk"), vec!["mips64"]);
     }
 
     #[test]
@@ -667,11 +727,24 @@ mod tests {
         assert_eq!(ranked[0].name, "app-arm64-v8a.apk");
         // Any unsupported ABI token excludes the asset.
         let mixed = vec![asset("app-arm64-v8a-x86.apk"), asset("app-universal.apk")];
-        let names: Vec<String> = apk_candidates(&mixed, &dev)
+        let names: Vec<String> = filter_device_candidates(&mixed, &dev)
             .into_iter()
             .map(|a| a.name)
             .collect();
         assert_eq!(names, vec!["app-universal.apk"]);
+        // riscv64/mips tokens are recognised and filtered on arm/x86.
+        let exotic = vec![
+            asset("app-arm64-v8a-1.0.0.apk"),
+            asset("app-riscv64-1.0.0.apk"),
+            asset("app-mips64-1.0.0.apk"),
+        ];
+        let names: Vec<String> = filter_device_candidates(&exotic, &dev)
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, vec!["app-arm64-v8a-1.0.0.apk"]);
+        let only_riscv = vec![asset("app-riscv64-1.0.0.apk")];
+        assert!(apk_candidates(&only_riscv, &dev).is_empty());
         // Stable order inside a rank, universal tie-break.
         let assets3 = vec![asset("b.apk"), asset("a.apk")];
         let ranked3 = apk_candidates(&assets3, &dev);
@@ -698,6 +771,15 @@ mod tests {
         );
         assert_eq!(derive_asset_glob("app-universal.apk"), "app-universal.apk");
         assert_eq!(derive_asset_glob("app-2.apk"), "app-2.apk");
+        // Too broad: no alphanumeric literal before `*` -> exact name.
+        assert_eq!(derive_asset_glob("1.2.3.apk"), "1.2.3.apk");
+        assert_eq!(derive_asset_glob("-1.2.3.apk"), "-1.2.3.apk");
+        // fnmatch metacharacters are escaped in literal parts.
+        assert_eq!(
+            derive_asset_glob("weird[1]-1.2.3.apk"),
+            "weird\\[1\\]-*.apk"
+        );
+        assert_eq!(derive_asset_glob("weird[1].apk"), "weird\\[1\\].apk");
     }
 
     #[test]
@@ -718,6 +800,44 @@ mod tests {
         // `.apk.idsig` is not matched by the `*.apk` glob.
         assert_eq!(glob, "app-*.apk");
         assert!(warn.is_none());
+        // Too broad glob -> exact name + warning.
+        let (glob, warn) = resolve_asset_glob("1.2.3.apk", &["1.2.3.apk".to_string()]);
+        assert_eq!(glob, "1.2.3.apk");
+        assert!(warn.unwrap().contains("too broad"));
+    }
+
+    #[test]
+    fn asset_glob_escapes_literal_fnmatch_metacharacters() {
+        let names = vec![
+            "weird[1]-1.2.3.apk".to_string(),
+            "weird1-9.9.9.apk".to_string(),
+        ];
+        let (glob, warn) = resolve_asset_glob("weird[1]-1.2.3.apk", &names);
+        assert!(warn.is_none(), "{warn:?}");
+        assert_eq!(glob, "weird\\[1\\]-*.apk");
+        assert!(catalog::fnmatch(&glob, "weird[1]-1.2.3.apk"));
+        assert!(!catalog::fnmatch(&glob, "weird1-9.9.9.apk"));
+
+        // Ambiguous fallback keeps the literal name escaped.
+        let names = vec![
+            "weird[1]-1.2.3.apk".to_string(),
+            "weird[1]-2.0.0.apk".to_string(),
+            "weird1-1.2.3.apk".to_string(),
+        ];
+        let (glob, warn) = resolve_asset_glob("weird[1]-1.2.3.apk", &names);
+        assert_eq!(glob, "weird\\[1\\]-1.2.3.apk");
+        assert!(warn.unwrap().contains("matches 2 assets"));
+        assert!(catalog::fnmatch(&glob, "weird[1]-1.2.3.apk"));
+        assert!(!catalog::fnmatch(&glob, "weird[1]-2.0.0.apk"));
+        assert!(!catalog::fnmatch(&glob, "weird1-1.2.3.apk"));
+
+        // Plain exact fallback for a name without a version token.
+        let names = vec!["weird[1].apk".to_string(), "weird1.apk".to_string()];
+        let (glob, warn) = resolve_asset_glob("weird[1].apk", &names);
+        assert_eq!(glob, "weird\\[1\\].apk");
+        assert!(warn.is_none());
+        assert!(catalog::fnmatch(&glob, "weird[1].apk"));
+        assert!(!catalog::fnmatch(&glob, "weird1.apk"));
     }
 
     #[test]

@@ -467,7 +467,8 @@ pub struct CatalogSet {
     pub local: Option<Catalog>,
     pub apps: Vec<ResolvedApp>,
     pub warnings: Vec<String>,
-    /// Valid configured external repository names (excluding builtin/local).
+    /// Repository names in resolution order: `builtin` first, then valid
+    /// external repositories (the local catalog is tracked separately in `local`).
     pub repo_names: Vec<String>,
 }
 

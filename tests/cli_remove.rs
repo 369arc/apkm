@@ -381,8 +381,8 @@ fn uninstall_command_success_keep_data_and_not_installed() {
         state
     );
 
-    // Uninstall by raw package name (not in catalog), without -y in non-TTY.
-    let out = env.run(&["uninstall", "com.example.raw"]);
+    // Uninstall by raw package name (not in catalog) requires -y in non-TTY.
+    let out = env.run(&["uninstall", "com.example.raw", "-y"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -454,5 +454,247 @@ fn uninstall_failure_exits_1() {
     assert_eq!(
         env.read_local_catalog()["apps"].as_array().unwrap().len(),
         1
+    );
+}
+
+fn setup_su_uninstall(env: &TestEnv, package: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let log = env.files_dir.join("su.log");
+    let marker = env.files_dir.join("uninstalled");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+p="$2"
+p="${{p#/system/bin/sh }}"
+p="${{p#\'}}"
+p="${{p%\'}}"
+cat "$p" >> '{log}'
+: > '{marker}'
+printf 'Success\n\n__APKPM_RC=0\n'
+"#,
+        log = log.display(),
+        marker = marker.display()
+    );
+    write_exec(&env.bin_dir.join("su"), &script);
+    write_exec(
+        &env.bin_dir.join("pm"),
+        &format!(
+            "#!/bin/sh\nif [ -f '{marker}' ]; then echo 'package:com.android.settings versionCode:1'; else printf 'package:com.android.settings versionCode:1\\npackage:{pkg} versionCode:10\\n'; fi\n",
+            marker = marker.display(),
+            pkg = package
+        ),
+    );
+    (log, marker)
+}
+
+#[test]
+fn uninstall_and_remove_data_handling_defaults_and_flags() {
+    // (args, expect -k, expect Keeping line, expect package removed)
+    let cases: &[(&[&str], bool, bool, bool)] = &[
+        (&["uninstall", "localapp", "-y"], true, true, true),
+        (
+            &["uninstall", "localapp", "--delete-data"],
+            false,
+            false,
+            true,
+        ),
+        (&["uninstall", "localapp", "--keep-data"], true, true, true),
+        (&["remove", "localapp", "--uninstall"], true, true, true),
+        (
+            &["remove", "localapp", "--uninstall", "--delete-data"],
+            false,
+            false,
+            true,
+        ),
+        (&["remove", "localapp"], false, false, false),
+    ];
+    for (args, expect_k, expect_keep_line, expect_removed) in cases {
+        let env = TestEnv::new();
+        let cert_hex = cert_sha256(&fake_cert_der(0x21));
+        env.write_local_catalog(&[app_json(
+            "localapp",
+            "com.example.localapp",
+            "example/localapp",
+            &["app-*.apk"],
+            Some(&cert_hex),
+            false,
+        )]);
+        let (log, marker) = setup_su_uninstall(&env, "com.example.localapp");
+        let out = env.run_env(args, &[("APKPM_BACKEND", "su")]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: stdout:\n{}\nstderr:\n{}",
+            TestEnv::stdout(&out),
+            TestEnv::stderr(&out)
+        );
+        let s = TestEnv::stdout(&out);
+        if *expect_keep_line {
+            assert!(s.contains("Keeping app data (-k)."), "{args:?}: {s}");
+        } else {
+            assert!(!s.contains("Keeping app data (-k)."), "{args:?}: {s}");
+        }
+        if *expect_removed {
+            assert!(marker.exists(), "{args:?}: uninstall did not run");
+            let log_txt = fs::read_to_string(&log).unwrap();
+            if *expect_k {
+                assert!(
+                    log_txt.contains("pkgcmd uninstall --user 0 -k 'com.example.localapp'"),
+                    "{args:?}: {log_txt}"
+                );
+            } else {
+                assert!(
+                    log_txt.contains("pkgcmd uninstall --user 0 'com.example.localapp'"),
+                    "{args:?}: {log_txt}"
+                );
+                assert!(
+                    !log_txt.contains("pkgcmd uninstall --user 0 -k 'com.example.localapp'"),
+                    "{args:?}: {log_txt}"
+                );
+            }
+        } else {
+            assert!(!marker.exists(), "{args:?}: package must stay installed");
+            assert!(s.contains("app left installed"), "{args:?}: {s}");
+        }
+        let local = env.read_local_catalog();
+        let apps = local["apps"].as_array().unwrap();
+        if args[0] == "remove" {
+            assert!(apps.is_empty(), "{args:?}: {local}");
+        } else {
+            assert_eq!(apps.len(), 1, "{args:?}: {local}");
+        }
+    }
+}
+
+#[test]
+fn keep_and_delete_data_flags_conflict_with_clap_exit_2() {
+    for args in [
+        &["remove", "localapp", "--keep-data", "--delete-data"][..],
+        &["uninstall", "localapp", "--delete-data", "--keep-data"][..],
+    ] {
+        let env = TestEnv::new();
+        let out = env.run(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: stdout:\n{}\nstderr:\n{}",
+            TestEnv::stdout(&out),
+            TestEnv::stderr(&out)
+        );
+        let err = TestEnv::stderr(&out);
+        assert!(err.contains("cannot be used with"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn uninstall_raw_package_requires_yes_in_non_tty() {
+    let env = TestEnv::new();
+    let cert_hex = cert_sha256(&fake_cert_der(0x22));
+    let mut p = MockPkg::new("com.example.raw", 3, "0.3.0");
+    p.cert_sha256 = Some(cert_hex);
+    env.write_mock(&[p]);
+
+    for args in [
+        &["uninstall", "com.example.raw"][..],
+        &["uninstall", "com.example.raw", "--delete-data"][..],
+    ] {
+        let out = env.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let err = TestEnv::stderr(&out);
+        assert!(err.contains("re-run with -y"), "{args:?}: {err}");
+        assert!(env.read_mock()["packages"]
+            .as_object()
+            .unwrap()
+            .contains_key("com.example.raw"));
+    }
+    let out = env.run(&["uninstall", "com.example.raw", "-y"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    assert!(env.read_mock()["packages"].as_object().unwrap().is_empty());
+}
+
+#[test]
+fn remove_list_packages_failure_reports_entry_already_removed() {
+    let env = TestEnv::new();
+    let cert_hex = cert_sha256(&fake_cert_der(0x23));
+    env.write_local_catalog(&[app_json(
+        "localapp",
+        "com.example.localapp",
+        "example/localapp",
+        &["app-*.apk"],
+        Some(&cert_hex),
+        false,
+    )]);
+    write_exec(
+        &env.bin_dir.join("pm"),
+        "#!/bin/sh\necho 'pm service unavailable' >&2\nexit 1\n",
+    );
+    let out = env.run_env(&["remove", "localapp"], &[("APKPM_BACKEND", "su")]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains(
+            "catalog entry 'localapp' was already removed, but checking installed packages failed:"
+        ),
+        "{err}"
+    );
+    assert!(env.read_local_catalog()["apps"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn repo_remove_local_legacy_config_entry_is_removed_without_touching_local_catalog() {
+    let env = TestEnv::new();
+    let cert_hex = cert_sha256(&fake_cert_der(0x24));
+    env.write_local_catalog(&[app_json(
+        "localapp",
+        "com.example.localapp",
+        "example/localapp",
+        &["app-*.apk"],
+        Some(&cert_hex),
+        false,
+    )]);
+    let local_before = fs::read(env.data.join("local-catalog.json")).unwrap();
+    fs::create_dir_all(env.config.parent().unwrap()).unwrap();
+    fs::write(
+        &env.config,
+        r#"{"repos":[{"name":"local","url":"/tmp/legacy-local.json"}]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(env.data.join("cache/repos")).unwrap();
+    let cache = env.data.join("cache/repos/local.json");
+    fs::write(&cache, "cached").unwrap();
+
+    let out = env.run(&["repo", "remove", "local"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    assert!(TestEnv::stdout(&out).contains("Removed repository local."));
+    let cfg: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&env.config).unwrap()).unwrap();
+    assert!(cfg["repos"].as_array().unwrap().is_empty());
+    assert!(!cache.exists());
+    assert_eq!(
+        fs::read(env.data.join("local-catalog.json")).unwrap(),
+        local_before
+    );
+
+    // Without a config entry `repo remove local` still refuses with the hint.
+    let out = env.run(&["repo", "remove", "local"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        TestEnv::stderr(&out).contains("apkpm remove <app>"),
+        "{}",
+        TestEnv::stderr(&out)
     );
 }

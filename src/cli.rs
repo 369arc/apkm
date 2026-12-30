@@ -70,16 +70,22 @@ pub enum Cmd {
         #[arg(long)]
         uninstall: bool,
         /// Keep app data and cache when uninstalling (-k)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "delete_data")]
         keep_data: bool,
+        /// Delete app data and cache when uninstalling (default: keep)
+        #[arg(long, conflicts_with = "keep_data")]
+        delete_data: bool,
     },
     /// Uninstall an app from the device without touching catalogs
     Uninstall {
         /// App id or package name
         app: String,
         /// Keep app data and cache (-k)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "delete_data")]
         keep_data: bool,
+        /// Delete app data and cache (default: keep)
+        #[arg(long, conflicts_with = "keep_data")]
+        delete_data: bool,
     },
     /// Roll back an app to a previously backed up APK
     Rollback {
