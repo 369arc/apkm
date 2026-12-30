@@ -200,16 +200,136 @@ pub fn rish_opts(ctx: &Ctx) -> RunOpts {
     opts
 }
 
+fn clip_reason(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn first_output_line(ctx: &Ctx, text: &str) -> Option<String> {
+    let clean = ctx.redact(text);
+    let line = clean.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(clip_reason(line, 120))
+}
+
+/// Result of probing `rish -c 'id -u'`, including a short redacted reason.
+#[derive(Debug, Clone)]
+pub struct RishProbe {
+    pub path: PathBuf,
+    pub uid: Option<u32>,
+    pub not_found: bool,
+    /// Short redacted failure detail (timeout/output/spawn error).
+    pub detail: Option<String>,
+}
+
+impl RishProbe {
+    pub fn ok(&self) -> bool {
+        self.uid == Some(2000)
+    }
+
+    /// Detail used by `apkm doctor` for the `rish:` line.
+    pub fn doctor_detail(&self) -> String {
+        if self.not_found {
+            format!("not found at {}", self.path.display())
+        } else if self.ok() {
+            format!("{} (uid 2000)", self.path.display())
+        } else if let Some(detail) = &self.detail {
+            format!(
+                "{} did not answer as uid 2000: {}",
+                self.path.display(),
+                detail
+            )
+        } else if let Some(uid) = self.uid {
+            format!(
+                "{} answered uid {} (did not answer as uid 2000)",
+                self.path.display(),
+                uid
+            )
+        } else {
+            format!("{} did not answer as uid 2000", self.path.display())
+        }
+    }
+
+    /// Detail used in backend diagnostics (`shizuku: ...`).
+    pub fn resolve_detail(&self) -> String {
+        if self.not_found {
+            format!("rish {} not found", self.path.display())
+        } else if self.ok() {
+            format!("rish {} runs as uid 2000", self.path.display())
+        } else {
+            format!("rish {}", self.doctor_detail())
+        }
+    }
+}
+
+/// Probe `rish -c 'id -u'` and keep the failure reason.
+pub fn probe_rish_detailed(ctx: &Ctx) -> RishProbe {
+    let path = ctx.rish_path();
+    if !path.exists() {
+        return RishProbe {
+            path,
+            uid: None,
+            not_found: true,
+            detail: None,
+        };
+    }
+    let argv = match rish_argv(ctx, "id -u") {
+        Ok(a) => a,
+        Err(e) => {
+            return RishProbe {
+                path,
+                uid: None,
+                not_found: false,
+                detail: Some(clip_reason(&ctx.redact(&format!("{:#}", e)), 120)),
+            }
+        }
+    };
+    let out = match proc::run_simple(&argv, &rish_opts(ctx).timeout(Duration::from_secs(20))) {
+        Ok(o) => o,
+        Err(e) => {
+            return RishProbe {
+                path,
+                uid: None,
+                not_found: false,
+                detail: Some(clip_reason(&ctx.redact(&format!("{:#}", e)), 120)),
+            }
+        }
+    };
+    let text = combine_output(&out);
+    let uid = if out.timed_out {
+        None
+    } else {
+        // rish (ShizukuShellLoader) prints remote stdout/stderr on its own stderr.
+        text.lines().find_map(|l| l.trim().parse::<u32>().ok())
+    };
+    let detail = if uid.is_some() {
+        None
+    } else if out.timed_out {
+        Some(match first_output_line(ctx, &text) {
+            Some(line) => clip_reason(&format!("timed out: {}", line), 120),
+            None => "timed out".to_string(),
+        })
+    } else {
+        Some(match first_output_line(ctx, &text) {
+            Some(line) => line,
+            None => format!("no uid in output (exit code {:?})", out.code),
+        })
+    };
+    RishProbe {
+        path,
+        uid,
+        not_found: false,
+        detail,
+    }
+}
+
 /// Probe `rish -c 'id -u'`; returns the remote uid on success.
 pub fn probe_rish(ctx: &Ctx) -> Option<u32> {
-    let argv = rish_argv(ctx, "id -u").ok()?;
-    let out = proc::run_simple(&argv, &rish_opts(ctx).timeout(Duration::from_secs(20))).ok()?;
-    if out.timed_out {
-        return None;
-    }
-    // rish (ShizukuShellLoader) prints remote stdout/stderr on its own stderr.
-    let text = combine_output(&out);
-    text.lines().find_map(|l| l.trim().parse::<u32>().ok())
+    probe_rish_detailed(ctx).uid
 }
 
 /// Ghostlock shell command run through `rish -c`: `<ghostlock_root> -c '<inner>'`.
@@ -283,6 +403,93 @@ pub fn probe_su_pm(_ctx: &Ctx) -> bool {
             .any(|l| l.trim_start().starts_with("package:"))
 }
 
+/// Collected probe results for the install backends, shared by auto-detection
+/// diagnostics and `apkm doctor`.
+#[derive(Debug, Clone)]
+pub struct BackendDiagnostics {
+    pub rish: RishProbe,
+    pub ghostlock_ok: bool,
+    pub su_root: bool,
+    pub su_pm: bool,
+}
+
+impl BackendDiagnostics {
+    pub fn new(rish: RishProbe, ghostlock_ok: bool, su_root: bool, su_pm: bool) -> Self {
+        BackendDiagnostics {
+            rish,
+            ghostlock_ok,
+            su_root,
+            su_pm,
+        }
+    }
+
+    pub fn rish_ok(&self) -> bool {
+        self.rish.ok()
+    }
+
+    pub fn su_ok(&self) -> bool {
+        self.su_root && self.su_pm
+    }
+
+    pub fn ghostlock_status(&self, ghostlock_root: &str) -> String {
+        if !self.rish.ok() {
+            "skipped (rish unavailable)".to_string()
+        } else if self.ghostlock_ok {
+            format!("root shell via {} works", ghostlock_root)
+        } else {
+            format!(
+                "probe failed ({} -c 'id -u' did not return uid 0)",
+                ghostlock_root
+            )
+        }
+    }
+
+    pub fn su_status(&self) -> String {
+        if !self.su_root {
+            "su not available or not root".to_string()
+        } else if !self.su_pm {
+            "root shell via su works but `cmd package list packages` failed".to_string()
+        } else {
+            "root shell via su works (cmd package list packages ok)".to_string()
+        }
+    }
+
+    pub fn shizuku_status(&self) -> String {
+        if self.rish.ok() {
+            "rish runs as uid 2000".to_string()
+        } else {
+            format!("shizuku (rish) unavailable: {}", self.rish.doctor_detail())
+        }
+    }
+
+    /// Auto-detection order: ghostlock, then su, then shizuku.
+    pub fn auto_kind(&self) -> Option<BackendKind> {
+        if self.rish.ok() && self.ghostlock_ok {
+            Some(BackendKind::Ghostlock)
+        } else if self.su_ok() {
+            Some(BackendKind::Su)
+        } else if self.rish.ok() {
+            Some(BackendKind::Shizuku)
+        } else {
+            None
+        }
+    }
+
+    pub fn failure_message(&self, ghostlock_root: &str) -> String {
+        format!(
+            "no working install backend found (tried ghostlock, su, shizuku)\n  \
+             ghostlock: {}\n  su: {}\n  shizuku: {}\n  \
+             hint: the backend is how apkm runs `cmd package install`: Shizuku/rish \
+             (Shizuku app running and Termux authorized), a root helper (`ghostlock_root`), \
+             or `su`. Run `apkm doctor` for details. If you uninstalled or reinstalled \
+             Shizuku, start it again (or reinstall it via adb/root) so rish works.",
+            self.ghostlock_status(ghostlock_root),
+            self.su_status(),
+            self.rish.resolve_detail(),
+        )
+    }
+}
+
 /// Resolve the backend: explicit config/env override or auto-detection
 /// (ghostlock -> su -> shizuku).
 pub fn resolve(ctx: &Ctx) -> Result<ResolvedBackend> {
@@ -293,18 +500,23 @@ pub fn resolve(ctx: &Ctx) -> Result<ResolvedBackend> {
         "su" => BackendKind::Su,
         "shizuku" => BackendKind::Shizuku,
         "auto" => {
-            let rish_uid = probe_rish(ctx);
-            if rish_uid == Some(2000) && probe_ghostlock(ctx) {
-                BackendKind::Ghostlock
-            } else if probe_su(ctx) && probe_su_pm(ctx) {
-                BackendKind::Su
-            } else if rish_uid == Some(2000) {
-                BackendKind::Shizuku
+            let rish = probe_rish_detailed(ctx);
+            let ghostlock_ok = if rish.ok() {
+                probe_ghostlock(ctx)
             } else {
-                bail!(
-                    "no working install backend found (tried ghostlock, su, shizuku); \
-                     configure `backend` in config.json or set APKM_BACKEND"
-                );
+                false
+            };
+            let (su_root, su_pm) = if rish.ok() && ghostlock_ok {
+                (false, false)
+            } else {
+                let root = probe_su(ctx);
+                let pm = if root { probe_su_pm(ctx) } else { false };
+                (root, pm)
+            };
+            let diag = BackendDiagnostics::new(rish, ghostlock_ok, su_root, su_pm);
+            match diag.auto_kind() {
+                Some(kind) => kind,
+                None => bail!("{}", diag.failure_message(&ctx.ghostlock_root())),
             }
         }
         other => bail!("invalid backend '{}'", other),

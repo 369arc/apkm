@@ -13,6 +13,23 @@ pub fn normalize_pin(s: &str) -> Option<String> {
     }
 }
 
+/// Stale state pin detected when the installed certificate already matches the
+/// catalog pin (for example after the app was manually reinstalled with a new
+/// signer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleStatePin {
+    pub old: String,
+    pub new: String,
+}
+
+/// Result of the signature policy check, including an optional stale state pin
+/// that should be updated in `state.json` after a successful install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyCheck {
+    pub verdict: SigVerdict,
+    pub stale_state_pin: Option<StaleStatePin>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigVerdict {
     MatchesInstalled,
@@ -34,25 +51,80 @@ impl SigVerdict {
     }
 }
 
-/// Apply the APK signature policy.
+/// Detect a stale state pin: catalog and state pins differ, but the installed
+/// certificate already matches the catalog pin (so the app was reinstalled
+/// under the catalog's signer).
+pub fn stale_state_pin(
+    installed_cert: Option<&str>,
+    catalog_pin: Option<&str>,
+    state_pin: Option<&str>,
+) -> Option<StaleStatePin> {
+    let cat = catalog_pin.and_then(normalize_pin)?;
+    let stp = state_pin.and_then(normalize_pin)?;
+    if cat == stp {
+        return None;
+    }
+    let inst = installed_cert.and_then(normalize_pin)?;
+    if inst == cat {
+        Some(StaleStatePin { old: stp, new: cat })
+    } else {
+        None
+    }
+}
+
+/// Apply the APK signature policy and report a stale state pin that can be
+/// safely reconciled.
 ///
-/// - catalog pin and state pin both present but different -> `PIN_CONFLICT`
+/// - catalog pin == state pin (or only one is present): previous rules
+/// - catalog pin != state pin, installed cert == catalog pin: the state pin is
+///   stale; do not block, return it in [`PolicyCheck::stale_state_pin`] and
+///   continue as if there were no state pin (new cert must match installed and
+///   catalog pin)
+/// - catalog pin != state pin otherwise: `SIGNATURE_MISMATCH` if the installed
+///   cert differs from the new cert, else `PIN_CONFLICT`
 /// - installed cert differs from the new cert -> `SIGNATURE_MISMATCH`
-///   (never uninstall/replace automatically)
 /// - effective pin differs from the new cert -> `CERT_PIN_MISMATCH`
 /// - no pin at all (fresh install, catalog without cert) -> `NewPin` (TOFU)
-pub fn check_signature_policy(
+pub fn check_signature_policy_reconciled(
     installed_cert: Option<&str>,
     catalog_pin: Option<&str>,
     state_pin: Option<&str>,
     new_cert: &str,
-) -> Result<SigVerdict, String> {
+) -> Result<PolicyCheck, String> {
     let cat = catalog_pin.and_then(normalize_pin);
     let stp = state_pin.and_then(normalize_pin);
+    let inst = installed_cert.and_then(normalize_pin);
     let new = new_cert.trim().to_ascii_lowercase();
+    let stale = stale_state_pin(installed_cert, catalog_pin, state_pin);
+
+    if let Some(stale_pin) = stale {
+        // Installed already matches the catalog pin; drop the stale state pin.
+        // Check the catalog pin before installed so a release with the old
+        // signer reports CERT_PIN_MISMATCH (not a misleading SIGNATURE_MISMATCH).
+        let c = cat.as_ref().expect("stale state pin implies catalog pin");
+        if *c != new {
+            return Err(format!(
+                "CERT_PIN_MISMATCH: pinned certificate {} differs from release certificate {}",
+                c, new
+            ));
+        }
+        return Ok(PolicyCheck {
+            verdict: SigVerdict::MatchesInstalledAndPin,
+            stale_state_pin: Some(stale_pin),
+        });
+    }
 
     if let (Some(c), Some(s)) = (&cat, &stp) {
         if c != s {
+            if let Some(inst) = &inst {
+                if *inst != new {
+                    return Err(format!(
+                        "SIGNATURE_MISMATCH: installed certificate {} differs from release certificate {}; \
+                         updating is not possible without reinstalling the app manually (apkm will not uninstall it)",
+                        inst, new
+                    ));
+                }
+            }
             return Err(format!(
                 "PIN_CONFLICT: catalog cert_sha256 {} differs from state pin {} \
                  (fix the catalog entry or remove the state pin)",
@@ -60,9 +132,8 @@ pub fn check_signature_policy(
             ));
         }
     }
-    if let Some(inst) = installed_cert {
-        let inst = normalize_pin(inst).unwrap_or_default();
-        if inst != new {
+    if let Some(inst) = &inst {
+        if *inst != new {
             return Err(format!(
                 "SIGNATURE_MISMATCH: installed certificate {} differs from release certificate {}; \
                  updating is not possible without reinstalling the app manually (apkm will not uninstall it)",
@@ -86,7 +157,24 @@ pub fn check_signature_policy(
         (false, false, true) => SigVerdict::MatchesStatePin,
         (false, false, false) => SigVerdict::NewPin,
     };
-    Ok(verdict)
+    Ok(PolicyCheck {
+        verdict,
+        stale_state_pin: None,
+    })
+}
+
+/// Apply the APK signature policy (verdict only; see
+/// [`check_signature_policy_reconciled`] for the stale-state-pin warning).
+pub fn check_signature_policy(
+    installed_cert: Option<&str>,
+    catalog_pin: Option<&str>,
+    state_pin: Option<&str>,
+    new_cert: &str,
+) -> Result<SigVerdict, String> {
+    Ok(
+        check_signature_policy_reconciled(installed_cert, catalog_pin, state_pin, new_cert)?
+            .verdict,
+    )
 }
 
 #[cfg(test)]
@@ -165,6 +253,37 @@ mod tests {
         assert!(err.starts_with("PIN_CONFLICT"), "{err}");
         let err = check_signature_policy(None, Some(A), Some(B), B).unwrap_err();
         assert!(err.starts_with("PIN_CONFLICT"), "{err}");
+    }
+
+    #[test]
+    fn stale_state_pin_reconciliation() {
+        // (1) cat=B, state=A, installed=B, new=B -> reconcile, no block.
+        let ok = check_signature_policy_reconciled(Some(B), Some(B), Some(A), B).unwrap();
+        assert_eq!(ok.verdict, SigVerdict::MatchesInstalledAndPin);
+        let stale = ok.stale_state_pin.unwrap();
+        assert_eq!(stale.old, A);
+        assert_eq!(stale.new, B);
+        assert_eq!(
+            check_signature_policy(Some(B), Some(B), Some(A), B).unwrap(),
+            SigVerdict::MatchesInstalledAndPin
+        );
+        // (2) cat=B, state=A, installed=None, new=B -> PIN_CONFLICT.
+        let err = check_signature_policy_reconciled(None, Some(B), Some(A), B).unwrap_err();
+        assert!(err.starts_with("PIN_CONFLICT"), "{err}");
+        // (3) cat=B, state=A, installed=A, new=B -> SIGNATURE_MISMATCH.
+        let err = check_signature_policy_reconciled(Some(A), Some(B), Some(A), B).unwrap_err();
+        assert!(err.starts_with("SIGNATURE_MISMATCH"), "{err}");
+        // (4) cat=B, state=A, installed=B, new=A -> CERT_PIN_MISMATCH.
+        let err = check_signature_policy_reconciled(Some(B), Some(B), Some(A), A).unwrap_err();
+        assert!(err.starts_with("CERT_PIN_MISMATCH"), "{err}");
+        // (5) cat=None, state=A, installed=B, new=B -> state is the only pin.
+        let err = check_signature_policy_reconciled(Some(B), None, Some(A), B).unwrap_err();
+        assert!(err.starts_with("CERT_PIN_MISMATCH"), "{err}");
+        // stale helper only fires when installed matches catalog.
+        assert!(stale_state_pin(Some(B), Some(B), Some(A)).is_some());
+        assert!(stale_state_pin(None, Some(B), Some(A)).is_none());
+        assert!(stale_state_pin(Some(A), Some(B), Some(A)).is_none());
+        assert!(stale_state_pin(Some(B), Some(B), Some(B)).is_none());
     }
 
     #[test]

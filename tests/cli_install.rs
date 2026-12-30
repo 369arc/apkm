@@ -361,6 +361,85 @@ fn install_reinstall_upgrade_downgrade_and_signature_mismatch() {
 }
 
 #[test]
+fn stale_state_pin_is_reconciled_when_installed_matches_catalog() {
+    let cert_b = fake_cert_der(0x11);
+    let cert_b_hex = cert_sha256(&cert_b);
+    let cert_a = fake_cert_der(0x22);
+    let cert_a_hex = cert_sha256(&cert_a);
+
+    let env = TestEnv::new();
+    let cat = catalog_json(&[app_json(
+        "testapp",
+        "com.example.testapp",
+        "example/testapp",
+        &["app.apk"],
+        Some(&cert_b_hex),
+        false,
+    )]);
+    env.add_local_repo("extra", &cat);
+    let dir = env.files_dir.join("installed");
+    fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("base.apk");
+    fs::write(&base, make_apk(&cert_b, "v3")).unwrap();
+    let mut pkg = MockPkg::new("com.example.testapp", 10, "1.0.0");
+    pkg.cert_sha256 = Some(cert_b_hex.clone());
+    pkg.base_apk = Some(base);
+    env.write_mock(&[pkg]);
+
+    let apk = make_apk(&cert_b, "v3");
+    publish(&env, "v1.0.0", 10, "1.0.0", &apk, None);
+    let out = env.run(&["update"]);
+    assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
+
+    // Stale state pin from the old signer (A); installed/catalog are B.
+    fs::write(
+        env.data.join("state.json"),
+        serde_json::json!({
+            "schema": 1,
+            "installed": {
+                "com.example.testapp": {
+                    "cert_sha256": cert_a_hex,
+                    "version_code": 10,
+                    "version_name": "1.0.0",
+                    "release_tag": "v1.0.0",
+                    "app_id": "testapp",
+                    "updated_at": 1
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = env.run(&["install", "testapp", "--reinstall"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    let warning = format!(
+        "state pin {} for com.example.testapp is stale; installed certificate matches catalog pin {} — updating state pin",
+        cert_a_hex, cert_b_hex
+    );
+    assert!(s.contains(&warning), "{s}");
+    assert!(
+        s.contains("signature cert matches installed and pin"),
+        "{s}"
+    );
+    assert!(!s.contains("PIN_CONFLICT"), "{s}");
+    let state = env.read_state();
+    assert_eq!(
+        state["installed"]["com.example.testapp"]["cert_sha256"],
+        cert_b_hex
+    );
+    let log = fs::read_to_string(env.data.join("logs/apkm.log")).unwrap_or_default();
+    assert!(log.contains(&warning), "{log}");
+}
+
+#[test]
 fn fresh_install_cert_pin_mismatch_refuses_to_install() {
     let wrong_pin = cert_sha256(&fake_cert_der(0x33));
     let s = setup(Some(&wrong_pin), &[]);

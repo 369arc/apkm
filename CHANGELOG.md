@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-30
+
+### Fixed
+
+- Stale state pin reconciliation: when the catalog pin and `state.json` pin
+  differ but the installed certificate already matches the catalog pin (for
+  example after manually reinstalling an app with a new signer), the state pin
+  is treated as stale instead of failing with `PIN_CONFLICT`. A warning is
+  printed and logged, the check continues with the catalog pin, and a
+  successful install/rollback updates the state pin. All other combinations
+  keep the previous `PIN_CONFLICT` / `SIGNATURE_MISMATCH` / `CERT_PIN_MISMATCH`
+  behavior.
+- Clearer backend auto-detection errors: `no working install backend found`
+  now includes a line per backend with the concrete reason (missing or
+  unresponsive `rish` with a short redacted output line, `ghostlock` probe
+  failure, `su` root/`cmd package list packages` failure) and a hint to run
+  `apkm doctor` and restart/reinstall Shizuku if needed. `doctor` shares the
+  same probe diagnostics.
+- Test suite now 234 tests.
+
 ## [0.2.1] - 2026-12-30
 
 ### Fixed

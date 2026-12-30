@@ -38,10 +38,10 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ```sh
 pkg install aapt2 curl
-# download apkm-v0.2.1-aarch64-linux-android and SHA256SUMS from the release page, then:
+# download apkm-v0.2.2-aarch64-linux-android and SHA256SUMS from the release page, then:
 sha256sum -c SHA256SUMS      # if SHA256SUMS is in the current directory next to the binary
-chmod +x apkm-v0.2.1-aarch64-linux-android
-mv apkm-v0.2.1-aarch64-linux-android "$PREFIX/bin/apkm"
+chmod +x apkm-v0.2.2-aarch64-linux-android
+mv apkm-v0.2.2-aarch64-linux-android "$PREFIX/bin/apkm"
 apkm --version
 ```
 
@@ -330,7 +330,7 @@ Before installing over an existing app, apkm backs up the installed base APK and
 
 - **Digest / size**: when a release asset carries `sha256:<64 hex>` (GitHub API), it must match the downloaded file (case-insensitive hex; a malformed `sha256:` value or a mismatch is a hard error). If no digest is provided, apkm prints `size ... (no digest in release metadata)` and checks size only if the release reports one. GitLab assets have no size or digest; integrity relies on the pinned certificate, package/versionCode checks and Android's own signature verification at install time. Unknown digest algorithms produce a visible `✗ unsupported digest ...` warning and a size check when size is known.
 - **Signature certificate**: full cryptographic signature verification is **not** performed by apkm — Android's package manager verifies signatures during install. apkm extracts the first signer certificate (APK Signing Block v3.1 → v3 → v2, fallback v1 `META-INF/*.RSA|DSA|EC` via a minimal PKCS#7 DER walk) and compares its SHA-256.
-- **Pins**: the expected certificate is the catalog `cert_sha256` or `state.installed[pkg].cert_sha256` (both normalized). If the installed certificate differs from the download → `SIGNATURE_MISMATCH`; if the pin differs → `CERT_PIN_MISMATCH`. apkm never uninstalls or replaces an app automatically on a mismatch. A fresh install without any pin records the certificate after success (TOFU); `remove` and `uninstall` intentionally do not touch state pins, so a later reinstall is still verified against them. Apps signed by F-Droid/Play cannot be updated from upstream-signed releases — Android will reject the install; reinstall manually or use a catalog matching your signer.
+- **Pins**: the expected certificate is the catalog `cert_sha256` or `state.installed[pkg].cert_sha256` (both normalized). If the installed certificate differs from the download → `SIGNATURE_MISMATCH`; if the pin differs → `CERT_PIN_MISMATCH`; if the catalog and state pins differ → `PIN_CONFLICT`. Exception: when the catalog and state pins differ **and the installed certificate already matches the catalog pin** (for example after manually reinstalling an app with a new signer), the state pin is treated as stale: a warning is printed/logged, the check continues with the catalog pin, and a successful install updates the state pin. apkm never uninstalls or replaces an app automatically on a mismatch. A fresh install without any pin records the certificate after success (TOFU); `remove` and `uninstall` intentionally do not touch state pins, so a later reinstall is still verified against them. Apps signed by F-Droid/Play cannot be updated from upstream-signed releases — Android will reject the install; reinstall manually or use a catalog matching your signer.
 - **API requests with tokens** (`Authorization: Bearer` for GitHub, `PRIVATE-TOKEN` for GitLab) never follow redirects: curl runs without `-L` (plus `--proto-redir =https` as defense in depth), and any 3xx response (except 304) is an error naming only the status and target host. Tokens are passed via curl stdin config (`-K -`), never in argv, and are redacted from logs and error messages.
 - **Downloads**: the starting URL must be `https` with the exact provider host (`github.com` or `gitlab_host`), no userinfo, default port only. Redirects (`-L --proto-redir =https --max-redirs 5`) are validated hop-by-hop from curl's header dump before the file is accepted; the allowlist is exact (no wildcards): GitHub `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`; GitLab only `gitlab_host`. Relative and protocol-relative `Location` values are resolved against the previous URL. Every redirect block is checked, including chains preceded by `1xx` informational blocks or proxy `200 Connection established` blocks; informational and proxy blocks neither end validation nor change the current URL. A disallowed hop removes the temporary file, aborts the progress UI and returns an error naming the host (never the full URL/query).
 - **Repositories**: `apkm repo add` accepts `https://` URLs, `file://` URLs or local paths (plain `http` is rejected), and repository names must be lowercase slugs `[a-z0-9][a-z0-9_-]*`. External catalogs are trusted as authored — they choose repositories, asset globs, version regexes and certificate pins.
@@ -464,7 +464,7 @@ Install/uninstall commands are generated as POSIX sh scripts and executed throug
 - **`shizuku`**: rish-only (uid 2000); APKs are staged under `$EXTERNAL_STORAGE/Android/data/com.termux/files/apkm-stage-<token>/`, installed with `cmd package`, cleaned up by Termux. Not verified on a live device in this release.
 - **`mock`**: test backend that mutates `<data>/mock_device.json` instead of touching a device.
 
-Auto-detection (`backend: "auto"`): `ghostlock` (rish answers uid 2000 and `ghostlock-root -c 'id -u'` → 0) → `su` (`id -u` → 0 and a read-only `cmd package list packages` probe succeeds) → `shizuku` (rish → uid 2000). Override with `backend` in the config or `APKM_BACKEND`. `apkm doctor` runs the same probes; `su` is reported as FAIL if `id -u` works but `cmd package list packages` does not.
+Auto-detection (`backend: "auto"`): `ghostlock` (rish answers uid 2000 and `ghostlock-root -c 'id -u'` → 0) → `su` (`id -u` → 0 and a read-only `cmd package list packages` probe succeeds) → `shizuku` (rish → uid 2000). Override with `backend` in the config or `APKM_BACKEND`. `apkm doctor` runs the same probes; `su` is reported as FAIL if `id -u` works but `cmd package list packages` does not. When auto-detection finds no usable backend, the error lists each backend with its concrete reason (missing/unresponsive `rish` with a short redacted output line, `ghostlock` probe failure, `su` root/`cmd package list packages` failure) plus a hint to run `apkm doctor` and to restart/reinstall Shizuku if it was just reinstalled. The same diagnostics back the `apkm doctor` lines.
 
 ## Configuration & paths
 
@@ -506,7 +506,7 @@ Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CON
 ## Testing / Development
 
 ```sh
-cargo test --locked                         # 229 tests: 153 unit + 76 integration, hermetic
+cargo test --locked                         # 234 tests: 154 unit + 80 integration, hermetic
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ./scripts/build-android.sh                  # release build for aarch64-linux-android (NDK r29, --locked)
@@ -533,6 +533,7 @@ Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish:
 
 - v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes.
 - v0.2.0/v0.2.1 (30.12): `add` (including single-number version globs such as `clock-10-foss-release.apk` and clear skipped-asset errors), the local catalog, and `remove`/`uninstall` including the interactive data-handling menu and `--keep-data`/`--delete-data`/`-y`/non-TTY defaults.
+- v0.2.2 (30.12): `doctor` and `check` on a populated local catalog; stale state-pin reconciliation is covered by hermetic install/rollback tests.
 
 Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, and the interactive asset-selection menu with multiple candidates (covered by hermetic tests/fakes).
 

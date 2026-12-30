@@ -1235,14 +1235,22 @@ fn execute_item_inner(
         .get(&app.package)
         .map(|r| r.cert_sha256.as_str())
         .and_then(policy::normalize_pin);
-    let verdict = policy::check_signature_policy(
+    let policy_check = policy::check_signature_policy_reconciled(
         installed_cert.as_deref(),
         catalog_pin.as_deref(),
         state_pin.as_deref(),
         &set.cert_sha256,
     )
     .map_err(|msg| anyhow!("{}", msg))?;
-    ctx.ui.check(true, verdict.message());
+    if let Some(stale) = &policy_check.stale_state_pin {
+        let msg = format!(
+            "warning: state pin {} for {} is stale; installed certificate matches catalog pin {} — updating state pin",
+            stale.old, app.package, stale.new
+        );
+        ctx.ui.warn(&msg);
+        ctx.log(&msg);
+    }
+    ctx.ui.check(true, policy_check.verdict.message());
 
     // 4. versionCode vs installed.
     if let Some(inst) = &item.installed {
@@ -2476,6 +2484,21 @@ pub fn cmd_rollback(ctx: &mut Ctx, app_arg: &str, to: Option<i64>) -> Result<u8>
         .get(&app.package)
         .map(|x| x.cert_sha256.as_str())
         .and_then(policy::normalize_pin);
+    let installed_cert = device::installed_cert(ctx, &app.package).ok();
+    let stale = policy::stale_state_pin(
+        installed_cert.as_deref(),
+        cat_pin.as_deref(),
+        state_pin.as_deref(),
+    );
+    if let Some(stale_pin) = &stale {
+        let msg = format!(
+            "warning: state pin {} for {} is stale; installed certificate matches catalog pin {} — updating state pin",
+            stale_pin.old, app.package, stale_pin.new
+        );
+        ctx.ui.warn(&msg);
+        ctx.log(&msg);
+    }
+    let state_pin = if stale.is_some() { None } else { state_pin };
     let pin = match (cat_pin, state_pin) {
         (Some(c), Some(s)) if c != s => bail!(
             "PIN_CONFLICT: catalog cert_sha256 {} differs from state pin {}",
@@ -2978,8 +3001,8 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
     } else {
         let rish = ctx.rish_path();
         let dex = ctx.config.rish_dex_path(&ctx.env.home);
-        let rish_uid = backend::probe_rish(ctx);
-        let rish_ok = rish_uid == Some(2000);
+        let rish_probe = backend::probe_rish_detailed(ctx);
+        let rish_ok = rish_probe.ok();
         if rish_ok {
             let dex_ok = dex.is_file();
             let detail = if dex_ok {
@@ -2992,20 +3015,12 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
                 )
             };
             dline(&mut ctx.ui, dex_ok, "rish", &detail, false);
-        } else if !rish.exists() {
-            dline(
-                &mut ctx.ui,
-                false,
-                "rish",
-                &format!("not found at {}", rish.display()),
-                false,
-            );
         } else {
             dline(
                 &mut ctx.ui,
                 false,
                 "rish",
-                &format!("{} did not answer as uid 2000", rish.display()),
+                &rish_probe.doctor_detail(),
                 false,
             );
         }
@@ -3014,46 +3029,23 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
         } else {
             false
         };
-        if rish_ok {
-            let detail = if ghost_ok {
-                format!("root shell via {} works", ctx.ghostlock_root())
-            } else {
-                format!("probe via {} failed", ctx.ghostlock_root())
-            };
-            dline(&mut ctx.ui, ghost_ok, "ghostlock", &detail, false);
-        } else {
-            dline(
-                &mut ctx.ui,
-                false,
-                "ghostlock",
-                "skipped (rish unavailable)",
-                false,
-            );
-        }
         let su_root = backend::probe_su(ctx);
         let su_pm = if su_root {
             backend::probe_su_pm(ctx)
         } else {
             false
         };
-        let su_ok = su_root && su_pm;
-        let su_detail = if su_ok {
-            "root shell via su works (cmd package list packages ok)".to_string()
-        } else if su_root {
-            "root shell via su works but `cmd package list packages` failed".to_string()
-        } else {
-            "su not available or not root".to_string()
-        };
-        dline(&mut ctx.ui, su_ok, "su", &su_detail, false);
+        let diag = backend::BackendDiagnostics::new(rish_probe, ghost_ok, su_root, su_pm);
+        let ghostlock_root = ctx.ghostlock_root();
+        let ghostlock_status = diag.ghostlock_status(&ghostlock_root);
+        dline(&mut ctx.ui, ghost_ok, "ghostlock", &ghostlock_status, false);
+        let su_ok = diag.su_ok();
+        dline(&mut ctx.ui, su_ok, "su", &diag.su_status(), false);
         dline(
             &mut ctx.ui,
             rish_ok,
             "shizuku",
-            if rish_ok {
-                "rish runs as uid 2000"
-            } else {
-                "shizuku (rish) unavailable"
-            },
+            &diag.shizuku_status(),
             false,
         );
         let (be_ok, be_detail) = match setting.as_str() {

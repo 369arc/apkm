@@ -669,3 +669,116 @@ fn uppercase_state_pin_and_backup_path_traversal() {
         9
     );
 }
+
+#[test]
+fn auto_backend_failure_reports_rish_error_su_status_and_hint() {
+    let env = TestEnv::new();
+    write_exec(
+        &env.bin_dir.join("pm"),
+        "#!/bin/sh\necho 'package:com.example.fake versionCode:1'\n",
+    );
+    write_exec(
+        &env.home.join("rish"),
+        "#!/bin/sh\necho 'Request timeout. The connection between Termux and Shizuku timed out.' >&2\nexit 0\n",
+    );
+    write_exec(
+        &env.bin_dir.join("su"),
+        "#!/bin/sh\necho 'su: denied' >&2\nexit 1\n",
+    );
+    let out = env.run_env(
+        &["uninstall", "-y", "com.example.fake"],
+        &[("APKM_BACKEND", "auto")],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("no working install backend found (tried ghostlock, su, shizuku)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("  ghostlock: skipped (rish unavailable)"),
+        "{err}"
+    );
+    assert!(err.contains("  su: su not available or not root"), "{err}");
+    assert!(
+        err.contains("  shizuku: rish ")
+            && err.contains("did not answer as uid 2000: Request timeout."),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: the backend is how apkm runs `cmd package install`:"),
+        "{err}"
+    );
+    assert!(err.contains("apkm doctor"), "{err}");
+    assert!(err.contains("start it again"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+#[test]
+fn auto_backend_failure_reports_su_pm_failure_and_missing_rish() {
+    let env = TestEnv::new();
+    write_exec(
+        &env.bin_dir.join("pm"),
+        "#!/bin/sh\necho 'package:com.example.fake versionCode:1'\n",
+    );
+    env.write_fake_su(false);
+    let out = env.run_env(
+        &["uninstall", "-y", "com.example.fake"],
+        &[("APKM_BACKEND", "auto")],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("  ghostlock: skipped (rish unavailable)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("  su: root shell via su works but `cmd package list packages` failed"),
+        "{err}"
+    );
+    assert!(
+        err.contains("  shizuku: rish ") && err.contains("not found"),
+        "{err}"
+    );
+    assert!(err.contains("hint: the backend is how apkm runs"), "{err}");
+}
+
+#[test]
+fn doctor_reports_ghostlock_probe_failure_and_selects_shizuku() {
+    let env = TestEnv::new();
+    write_exec(
+        &env.bin_dir.join("getprop"),
+        "#!/bin/sh\ncase \"$1\" in\n  ro.build.version.sdk) echo 36 ;;\n  ro.product.cpu.abilist) echo 'arm64-v8a,armeabi-v7a' ;;\n  *) echo '' ;;\nesac\n",
+    );
+    write_exec(
+        &env.bin_dir.join("pm"),
+        "#!/bin/sh\necho 'package:com.example.one versionCode:1'\n",
+    );
+    write_exec(
+        &env.home.join("rish"),
+        "#!/bin/sh\ncase \"$2\" in\n  *ghostlock-root*) echo '1000' ;;\n  *) echo '2000' ;;\nesac\nexit 0\n",
+    );
+    write_exec(
+        &env.bin_dir.join("su"),
+        "#!/bin/sh\necho 'su: denied' >&2\nexit 1\n",
+    );
+    write_exec(
+        &env.bin_dir.join("aapt2"),
+        "#!/bin/sh\necho 'Android Asset Packaging Tool (aapt) 2.19-fake'\n",
+    );
+    let out = env.run_env(&["doctor"], &[("APKM_BACKEND", "auto")]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    assert!(
+        s.contains("[FAIL] ghostlock: probe failed (/data/local/tmp/ghostlock-root -c 'id -u' did not return uid 0)"),
+        "{s}"
+    );
+    assert!(s.contains("[PASS] shizuku: rish runs as uid 2000"), "{s}");
+    assert!(s.contains("[PASS] backend: shizuku (auto)"), "{s}");
+}
