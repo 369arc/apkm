@@ -82,8 +82,9 @@ fills that gap for Termux users who want reproducible, upstream-signed builds:
   external commands; `apkm` does not bundle them.
 
 - **An install backend — you need exactly one of these** (for installing,
-  upgrading and uninstalling apps; `apkm add`, `update`, `check`, `doctor` and
-  `self-update` do not need one):
+  upgrading and uninstalling apps; e.g. `apkm add`, `update`, `check`, `list`,
+  `info`, `repo …`, `doctor`, `self-update`, and `remove` without uninstalling
+  do not need one):
   1. **Root (`su`)**: a working root shell from a root manager such as Magisk,
      KernelSU or APatch. `su -c 'id -u'` should print `0`; `apkm` auto-detects
      `su`.
@@ -206,24 +207,25 @@ $ apkm doctor
 [PASS] backend: shizuku (auto)
 [PASS] github: anonymous, rate limit 55/60 (resets 2026-01-01T00:00:00Z)
 [PASS] catalog: builtin 0 apps, local 0 apps, 0 repositories, 0 apps total
+No apps in catalog. Built-in catalog is empty; add your own: apkm repo add <name> <file|https-url>
 ```
 
 ```text
 $ apkm add FossifyOrg/Clock
 Fetching release for FossifyOrg/Clock...
-Downloading FossifyOrg/Clock v1.6.0 (12.3 MB)
-Downloaded 12.3 MB
+Downloading FossifyOrg/Clock 1.6.0 (8.7 MB)
+Downloaded 8.7 MB
 Verifying
   ✓ digest sha256
   ✓ package org.fossify.clock
   ✓ versionCode 10 (1.6.0)
-  ✓ minSdk 24 <= 36
+  ✓ minSdk 26 <= 36
   ✓ ABI arm64-v8a, armeabi-v7a
   ✓ signature cert affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
 Added app 'clock' in local catalog.
   Package:   org.fossify.clock
   Source:    github FossifyOrg/Clock
-  Release:   v1.6.0 (version 1.6.0, versionCode 10)
+  Release:   1.6.0 (version 1.6.0, versionCode 10)
   Asset:     clock-*-foss-release.apk (selected clock-10-foss-release.apk)
   Pin:       affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
   Installed: not installed (fresh install)
@@ -232,24 +234,24 @@ next: apkm install clock
 
 ```text
 $ apkm check
-APP    PACKAGE           INSTALLED  AVAILABLE  STATUS
-clock  org.fossify.clock -          v1.6.0     not-installed
+APP    PACKAGE            INSTALLED  AVAILABLE  STATUS
+clock  org.fossify.clock  -          1.6.0      not-installed
 ```
 
 ```text
 $ apkm install clock
 Resolving apps...
-App    Installed  Available  Size     Action
-clock  -          v1.6.0     12.3 MB  install
+App    Installed  Available  Size    Action
+clock  -          1.6.0      8.7 MB  install
 Transaction summary: 0 upgrade, 1 install, 0 skip
 [1/1] clock (org.fossify.clock)
-Downloading clock v1.6.0 (12.3 MB)
-Downloaded 12.3 MB
+Downloading clock 1.6.0 (8.7 MB)
+Downloaded 8.7 MB
 Verifying
   ✓ digest sha256
   ✓ package org.fossify.clock
   ✓ versionCode 10
-  ✓ minSdk 24 <= 36
+  ✓ minSdk 26 <= 36
   ✓ ABI arm64-v8a, armeabi-v7a
   ✓ signature cert matches catalog pin
 Installing
@@ -267,8 +269,8 @@ prints the current status and, when every app is current,
 
 ```text
 $ apkm check
-APP    PACKAGE           INSTALLED  AVAILABLE  STATUS
-clock  org.fossify.clock 10         v1.6.0     current
+APP    PACKAGE            INSTALLED  AVAILABLE  STATUS
+clock  org.fossify.clock  10         1.6.0      current
 All match by versionName; versionCode is verified after download.
 ```
 
@@ -281,12 +283,12 @@ Package:        org.fossify.clock
 Enabled:        yes
 Installed:      1.6.0 (versionCode 10)
 Installed cert: affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
-Available:      v1.6.0
+Available:      1.6.0
 Version:        1.6.0
 Published:      2026-01-01T00:00:00Z
-Release URL:    https://github.com/FossifyOrg/Clock/releases/tag/v1.6.0
+Release URL:    https://github.com/FossifyOrg/Clock/releases/tag/1.6.0
 Assets:
-  - clock-10-foss-release.apk (12.3 MB, digest: sha256:...) [selected]
+  - clock-10-foss-release.apk (8.7 MB, digest: sha256:...) [selected]
 Selected:       clock-10-foss-release.apk
 Pin:            affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292 (catalog+state)
 Backups:        none
@@ -306,8 +308,9 @@ apkm uninstall clock                                # uninstall only, keep catal
 ```
 
 `remove` asks before uninstalling on a TTY; on a TTY it also asks whether to
-keep app data (default: keep). In non-TTY scripts pass `-y` and
-`--keep-data`/`--delete-data` explicitly.
+keep app data (default: keep). To uninstall an app in non-TTY scripts, pass
+`--uninstall` together with an explicit `--keep-data` or `--delete-data`;
+`-y` alone only removes the catalog entry and leaves the app installed.
 
 ```text
 $ apkm remove clock --uninstall -y
@@ -349,7 +352,7 @@ a hand-written JSON entry:
 ```sh
 apkm add FossifyOrg/Clock                           # owner/repo (GitHub)
 apkm add https://gitlab.com/AuroraOSS/AuroraStore   # GitLab project URL (nested groups allowed)
-apkm add https://github.com/FossifyOrg/Clock/releases/download/v1.6.0/clock-10-foss-release.apk
+apkm add https://github.com/FossifyOrg/Clock/releases/download/1.6.0/clock-10-foss-release.apk
 ```
 
 ### Targets
@@ -437,8 +440,10 @@ reverse of `add`:
   (default No). `-y/--yes` chooses the default (No: remove the entry only). In
   non-TTY mode without `--uninstall` the app is left installed and a hint is
   printed: `app left installed (use --uninstall or 'apkm uninstall <app>')`.
-  `--delete-data` does **not** imply `--uninstall` (same as `--keep-data`):
-  use `--uninstall --delete-data` together.
+  `--delete-data` does **not** trigger an uninstall by itself; it only takes
+  effect when an uninstall actually happens (a TTY answer `y` to the question
+  above, or `--uninstall`). In non-TTY scripts pass `--uninstall --delete-data`
+  together.
 - When uninstalling, data handling defaults to **keep** (`-k`): `--keep-data`
   and `--delete-data` are mutually exclusive (both together is a clap usage
   error, exit 2). On a real TTY without either flag or `-y`, a menu is shown:
@@ -484,10 +489,10 @@ catalogs or state pins.
 | `apkm info APP` | Source/repository, package, installed version and certificate, available tag/assets/digests, pin (catalog/state), backups, status. |
 | `apkm upgrade [APP ...]` | Upgrade all enabled apps (or the named ids/packages, e.g. `apkm upgrade clock`). Flags: `--dry-run`, `--allow-downgrade`, `--reinstall`. |
 | `apkm install APP` | Install a catalog app (e.g. `apkm install clock`), or upgrade it when already installed. Flags: `--reinstall`, `--allow-downgrade`. |
-| `apkm remove APP [--uninstall] [--keep-data \| --delete-data] [--yes]` | Remove the local catalog entry (reverse of `add`, e.g. `apkm remove clock`); if installed, ask whether to uninstall (or `--uninstall` without asking) and then choose keep/delete data (default keep; `--delete-data` requires `--uninstall` to take effect). External-repo and unknown apps are refused with hints. |
+| `apkm remove APP [--uninstall] [--keep-data \| --delete-data] [--yes]` | Remove the local catalog entry (reverse of `add`, e.g. `apkm remove clock`); if installed, ask whether to uninstall (or `--uninstall` without asking) and then choose keep/delete data (default keep; `--delete-data` does not trigger uninstall by itself and only applies when an uninstall actually happens — pass `--uninstall --delete-data` together in non-TTY). External-repo and unknown apps are refused with hints. |
 | `apkm uninstall APP [--keep-data \| --delete-data] [-y]` | Uninstall an installed app only (catalog id/package, or raw package name in TTY/with `-y`, e.g. `apkm uninstall clock`); default keep data; leaves catalogs and state pins untouched. |
 | `apkm rollback APP [--to VERSIONCODE]` | Reinstall an APK from `backups/` (certificate must match the pin, installs with `-r -d`). |
-| `apkm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `apkm repo list` shows `builtin`, `local` (user) and configured repositories; `apkm repo remove NAME` removes an external one (`builtin` cannot be removed; `local` cannot be added, and `repo remove local` removes only a legacy config entry named `local` — see [Catalog](#catalog)). |
+| `apkm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `apkm repo list` shows `builtin`, `local` (user) and configured repositories; `apkm repo remove NAME` removes an external one (`builtin` and `local` cannot be added or replaced; `builtin` cannot be removed; `repo remove local` removes only a legacy config entry named `local`, otherwise it refuses — see [Catalog](#catalog)). |
 | `apkm doctor` | PASS/FAIL checks: version, self-update target writability, aapt2, device SDK/ABIs, `pm` queries, rish+dex, ghostlock/su/shizuku probes, selected backend, GitHub token/rate limit, catalog. Exit 1 on critical failures. |
 | `apkm self-update [--check] [--force]` | Replace the running `apkm` binary with the latest stable `369arc/apkm` GitHub release (no root/backend needed). `--check` only reports whether an update is available; `--force` reinstalls the latest even when its version equals/older than the running one. See [Self-update](#self-update). |
 
@@ -687,12 +692,12 @@ every user decides which apps to track. With no apps configured, `check`, `list`
 and `update` print a hint and exit 0 (`update` makes no network requests);
 `doctor` reports `builtin 0 apps, local 0 apps, 0 repositories, 0 apps total`.
 
-Catalogs are resolved in order **builtin → local → external `repos`**: `local`
-is `<data>/local-catalog.json` (schema 1, name `local catalog`, written by
-`apkm add` with mode 600 and atomic replacement; `apkm remove` deletes its
-entries while keeping the file with `apps: []`). External repositories added
-with `apkm repo add` come after it. Duplicate ids/packages from later sources
-are ignored with a warning (the first, local or builtin entry wins).
+Catalogs are resolved in order **builtin → local → external `repos` (config
+order); on a duplicate id or package the first entry wins** (later duplicates
+are ignored with a warning). `local` is `<data>/local-catalog.json` (schema 1,
+name `local catalog`, written by `apkm add` with mode 600 and atomic
+replacement; `apkm remove` deletes its entries while keeping the file with
+`apps: []`). External repositories added with `apkm repo add` come after it.
 `repo list` shows `local (user) N` when the local catalog exists; `local` is
 reserved and `repo add local` is rejected. `repo remove local` refuses with a
 pointer to `apkm remove <app>` unless a legacy config entry named `local`
@@ -709,7 +714,9 @@ from. The same schema is used for external catalogs and the embedded one.
 Fossify Clock from GitHub Releases and Aurora Store from GitLab Releases:
 
 ```sh
-apkm repo add example ./catalog/example.json          # local file
+apkm repo add example ./catalog/example.json          # from a source checkout (local file)
+# release-only install: fetch the sample catalog from GitHub
+apkm repo add example https://raw.githubusercontent.com/369arc/apkm/main/catalog/example.json
 apkm update                                           # fetch release metadata (GitHub + GitLab)
 apkm check                                            # installed vs available table
 apkm info aurora                                      # repository, assets, pin, backups, status
@@ -726,8 +733,12 @@ apkm repo remove example                              # remove an external repos
   plain `http://` is rejected.
 
 `NAME` must be a lowercase slug `[a-z0-9][a-z0-9_-]*`; `builtin` and `local`
-are reserved and cannot be replaced or removed. Re-adding the same name updates
-its source. Removed repositories are also removed from `cache/repos/`.
+are reserved and cannot be added or replaced, and `builtin` cannot be removed.
+`apkm repo remove local` refuses with a pointer to `apkm remove <app>` unless a
+legacy config entry named `local` exists; in that case only that config entry
+and its cache are removed, and `local-catalog.json` is untouched. Re-adding the
+same name updates its source. Removed repositories are also removed from
+`cache/repos/`.
 
 Typical flow: `apkm repo add NAME <file|https-url>` → `apkm update` →
 `apkm check` (or `list`) → `apkm install APP` / `apkm upgrade` (`--dry-run`
@@ -735,7 +746,8 @@ first to inspect the plan). `upgrade` and `install` use the cached release data
 written by `update`.
 
 Duplicate `id` or `package` entries from later repositories are ignored with a
-warning; the first one wins (builtin first, then config order).
+warning; the order is **builtin → local → external `repos` (config order);
+first wins**.
 
 ### Catalog format (schema 1)
 

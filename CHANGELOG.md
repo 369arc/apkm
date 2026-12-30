@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Rewrote `README.md` for first-time users (no personal setup details):
+  neutral examples, fresh-user quick start, troubleshooting/FAQ, and
+  project-status notes.
+- `catalog/example.json` now uses Fossify Clock instead of Shizuku (Aurora
+  Store unchanged); README examples were aligned with the actual Clock release
+  (tag `1.6.0`, 8.7 MB, minSdk 26).
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
