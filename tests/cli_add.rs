@@ -1513,6 +1513,8 @@ fn add_corrupt_available_fails_before_local_or_release_cache_writes() {
     assert_eq!(out.status.code(), Some(1));
     let err = TestEnv::stderr(&out);
     assert!(err.contains("invalid available cache JSON"), "{err}");
+    assert!(err.contains("delete or restore"), "{err}");
+    assert!(err.contains("apkm update"), "{err}");
     assert_eq!(fs::read(&local_path).unwrap(), local_before);
     assert_eq!(fs::read(&cache_path).unwrap(), cache_before);
 }

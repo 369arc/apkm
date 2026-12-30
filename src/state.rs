@@ -43,8 +43,12 @@ pub fn load_available(ctx: &Ctx) -> Result<Option<Available>> {
     let path = ctx.env.available_path();
     match fs::read_to_string(&path) {
         Ok(text) => {
-            let av: Available = serde_json::from_str(&text)
-                .with_context(|| format!("invalid available cache JSON {}", path.display()))?;
+            let av: Available = serde_json::from_str(&text).with_context(|| {
+                format!(
+                    "invalid available cache JSON {}; delete or restore this file and rerun `apkm update`",
+                    path.display()
+                )
+            })?;
             if av.schema != 1 {
                 bail!(
                     "unsupported available cache schema {} in {}",

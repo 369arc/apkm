@@ -38,7 +38,8 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ```sh
 pkg install aapt2 curl
-# download apkm-v0.2.0-aarch64-linux-android from the release page, then:
+# download apkm-v0.2.0-aarch64-linux-android and SHA256SUMS from the release page, then:
+sha256sum -c SHA256SUMS      # if SHA256SUMS is in the current directory next to the binary
 chmod +x apkm-v0.2.0-aarch64-linux-android
 mv apkm-v0.2.0-aarch64-linux-android "$PREFIX/bin/apkm"
 apkm --version
@@ -62,7 +63,7 @@ rustup target add aarch64-linux-android
 # unpack NDK r29 so that this exists:
 #   ~/Android/Sdk/ndk/r29/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
 # or point ANDROID_NDK_HOME at the NDK root
-./scripts/build-android.sh          # runs cargo build --target aarch64-linux-android --release --locked
+./scripts/build-android.sh          # the script adds --locked; do not pass it yourself
 ```
 
 The script looks for the NDK in `ANDROID_NDK_HOME`, then `~/Android/Sdk/ndk/r29`, `~/Android/Sdk/ndk/r28c` (fallback) and `~/Android/Sdk/ndk/29.*`, and sets the linker/CC/AR environment variables. Copy the result to the device, e.g. through `adb` and Termux `run-as`:
@@ -276,9 +277,10 @@ TTY without `-y` it asks `Proceed? [y/N]` first (default No: `Aborted.`, exit 0)
 then asks the data-handling question above unless a flag was given; `-y` and
 non-TTY mode skip prompts and default to keeping data. A raw package name that
 is not in any catalog is accepted only in a TTY or with `-y`; in non-TTY mode
-without `-y` the command fails before touching the backend and asks to re-run
-with `-y`. Uninstall verifies the package is gone and never touches local or
-external catalogs or state pins.
+without `-y` the command fails before any uninstall/state change (after
+read-only catalog and package-list resolution) and asks to re-run with `-y`.
+Uninstall verifies the package is gone and never touches local or external
+catalogs or state pins.
 
 ## Commands
 
@@ -294,7 +296,7 @@ external catalogs or state pins.
 | `apkm remove APP [--uninstall] [--keep-data \| --delete-data] [--yes]` | Remove the local catalog entry (reverse of `add`); if installed, ask whether to uninstall (or `--uninstall` without asking) and then choose keep/delete data (default keep; `--delete-data` requires `--uninstall` to take effect). External-repo and unknown apps are refused with hints. |
 | `apkm uninstall APP [--keep-data \| --delete-data] [-y]` | Uninstall an installed app only (catalog id/package, or raw package name in TTY/with `-y`); default keep data; leaves catalogs and state pins untouched. |
 | `apkm rollback APP` | Reinstall an APK from `backups/` (certificate must match the pin, installs with `-r -d`). Flag: `--to VERSIONCODE`. |
-| `apkm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `repo list` shows `builtin`, `local` (user) and configured repositories; `repo remove NAME` removes an external one (`builtin` and `local` cannot be removed). |
+| `apkm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `repo list` shows `builtin`, `local` (user) and configured repositories; `repo remove NAME` removes an external one (`builtin` cannot be removed; `local` cannot be added, and `repo remove local` removes only a legacy config entry named `local` — see Catalog). |
 | `apkm doctor` | PASS/FAIL checks: version, aapt2, device SDK/ABIs, `pm` queries, rish+dex, ghostlock/su/shizuku probes, selected backend, GitHub token/rate limit, catalog. Exit 1 on critical failures. |
 
 `APP` is a catalog `id` or a package name. Statuses: `upgrade`, `current`, `unknown`, `not-installed`, `error`.

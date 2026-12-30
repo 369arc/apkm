@@ -70,5 +70,6 @@ export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$REMAP_FLAGS"
 
 echo "==> NDK: $NDK"
 echo "==> CC:  $CC"
+# The script adds --locked itself; do not pass --locked as an argument.
 cargo build --target "$TARGET" --release --locked "$@"
 echo "built: target/$TARGET/release/apkm"
