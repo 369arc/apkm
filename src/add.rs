@@ -472,27 +472,23 @@ pub fn escape_fnmatch_literal(s: &str) -> String {
     out
 }
 
-/// Find the first multi-part version token that starts at a separator/start
-/// boundary and does not overlap an ABI token (`x86_64`, `arm64`, ...).
+/// Find the first multi-part version token in the ABI-masked name. Masking
+/// already protects `x86_64`/`arm64`/`g990b`/`[1]`; glued prefixes are kept
+/// (for example `miui14.2.1` -> `miui*.apk`). If the match starts with `v`/`V`
+/// glued to a letter (`AV1.2.3`), the span starts at the digit so the prefix
+/// stays `AV` (`AV*.apk`).
 fn multi_version_match(file_name: &str) -> Option<(usize, usize)> {
     let masked = masked_abi_tokens(file_name);
-    let bytes = masked.as_bytes();
-    let mut offset = 0usize;
-    while offset < masked.len() {
-        let m = version_token_regex().find(&masked[offset..])?;
-        let start = offset + m.start();
-        let end = offset + m.end();
-        let before_ok = start == 0 || is_version_separator(bytes[start - 1]);
-        if before_ok {
-            return Some((start, end));
-        }
-        let mut next = start + 1;
-        while next < masked.len() && !masked.is_char_boundary(next) {
-            next += 1;
-        }
-        offset = next;
+    let m = version_token_regex().find(&masked)?;
+    let end = m.end();
+    let mut start = m.start();
+    if start > 0
+        && (masked.as_bytes()[start] == b'v' || masked.as_bytes()[start] == b'V')
+        && !is_version_separator(masked.as_bytes()[start - 1])
+    {
+        start += 1;
     }
-    None
+    Some((start, end))
 }
 
 /// Spans of standalone single-number version tokens (`v?\d+`, 1-8 digits)
@@ -553,9 +549,7 @@ fn derive_asset_glob_details(file_name: &str) -> GlobDerivation {
             too_broad: false,
         };
     }
-    let too_broad = !file_name[..spans[0].0]
-        .chars()
-        .any(|c| c.is_ascii_alphanumeric());
+    let too_broad = !file_name[..spans[0].0].chars().any(|c| c.is_alphanumeric());
     let mut raw = String::new();
     let mut result = String::new();
     let mut last = 0usize;
@@ -934,6 +928,48 @@ mod tests {
         );
         assert_eq!(glob, "clock-10-foss-release.apk");
         assert!(warn.unwrap().contains("matches 2 assets"));
+    }
+
+    #[test]
+    fn asset_glob_glued_multi_part_and_unicode_prefix() {
+        let cases = [
+            ("miui14.2.1.apk", "miui*.apk"),
+            ("app-r1.2.3.apk", "app-r*.apk"),
+            ("app2.1.0.apk", "app*.apk"),
+            ("AV1.2.3.apk", "AV*.apk"),
+            (
+                "shizuku-v13.6.0.r1086.2650830c-release.apk",
+                "shizuku-*-release.apk",
+            ),
+            ("app-x86_64-1.0.7.apk", "app-x86_64-*.apk"),
+            ("clock-10-foss-release.apk", "clock-*-foss-release.apk"),
+            ("weird[1]-1.2.3.apk", "weird\\[1\\]-*.apk"),
+            ("1.2.3.apk", "1.2.3.apk"),
+            ("-1.2.3.apk", "-1.2.3.apk"),
+            ("app-123456789.apk", "app-123456789.apk"),
+            ("sm-g990b.apk", "sm-g990b.apk"),
+            ("app-arm64-v8a.apk", "app-arm64-v8a.apk"),
+            ("сборка-10-release.apk", "сборка-*-release.apk"),
+            ("app-1.2.3-b-10.apk", "app-*-b-10.apk"),
+        ];
+        for (name, want) in cases {
+            assert_eq!(derive_asset_glob(name), want, "{name}");
+        }
+        for (name, want) in [
+            ("miui14.2.1.apk", "miui*.apk"),
+            ("AV1.2.3.apk", "AV*.apk"),
+            ("app-x86_64-1.0.7.apk", "app-x86_64-*.apk"),
+            ("сборка-10-release.apk", "сборка-*-release.apk"),
+        ] {
+            let (glob, warn) = resolve_asset_glob(name, &[name.to_string()]);
+            assert_eq!(glob, want, "{name}");
+            assert!(warn.is_none(), "{name}: {warn:?}");
+        }
+        for name in ["1.2.3.apk", "-1.2.3.apk"] {
+            let (glob, warn) = resolve_asset_glob(name, &[name.to_string()]);
+            assert_eq!(glob, name);
+            assert!(warn.unwrap().contains("too broad"), "{name}");
+        }
     }
 
     #[test]
