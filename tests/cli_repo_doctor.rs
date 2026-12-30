@@ -537,3 +537,89 @@ fn release_json_helper_smoke() {
     assert_eq!(v["tag_name"], "v1.0.0");
     assert_eq!(v["assets"][0]["digest"], "sha256:aa");
 }
+
+#[test]
+fn rollback_reconciles_stale_state_pin() {
+    let cert_b = fake_cert_der(0x11);
+    let cert_b_hex = cert_sha256(&cert_b);
+    let cert_a = fake_cert_der(0x22);
+    let cert_a_hex = cert_sha256(&cert_a);
+    let env = TestEnv::new();
+    env.add_local_repo(
+        "extra",
+        &catalog_json(&[app_json(
+            "testapp",
+            "com.example.testapp",
+            "example/testapp",
+            &["app.apk"],
+            Some(&cert_b_hex),
+            false,
+        )]),
+    );
+    let installed_dir = env.files_dir.join("installed-current");
+    fs::create_dir_all(&installed_dir).unwrap();
+    let current_apk = installed_dir.join("base.apk");
+    fs::write(&current_apk, make_apk(&cert_b, "v3")).unwrap();
+    let mut pkg = MockPkg::new("com.example.testapp", 10, "1.0.0");
+    pkg.cert_sha256 = Some(cert_b_hex.clone());
+    pkg.base_apk = Some(current_apk);
+    env.write_mock(&[pkg]);
+    let _ = backup_fixture(&env, &cert_b, &cert_b_hex, 9);
+    env.write_badging(
+        "base.apk",
+        &badging_text("com.example.testapp", 9, "0.9.0", 24, &["arm64-v8a"], None),
+    );
+    fs::write(
+        env.data.join("state.json"),
+        serde_json::json!({
+            "schema": 1,
+            "installed": {
+                "com.example.testapp": {
+                    "cert_sha256": cert_a_hex,
+                    "version_code": 10,
+                    "version_name": "1.0.0",
+                    "release_tag": "v1.0.0",
+                    "app_id": "testapp",
+                    "updated_at": 1
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = env.run(&["rollback", "testapp", "--to", "9"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    assert!(
+        s.contains(&format!(
+            "state pin {} for com.example.testapp is stale; installed certificate matches catalog pin {} — will update state pin after a successful rollback",
+            cert_a_hex, cert_b_hex
+        )),
+        "{s}"
+    );
+    assert_eq!(
+        env.read_mock()["packages"]["com.example.testapp"]["version_code"],
+        9
+    );
+    let state = env.read_state();
+    assert_eq!(
+        state["installed"]["com.example.testapp"]["cert_sha256"],
+        cert_b_hex
+    );
+    assert_eq!(state["installed"]["com.example.testapp"]["version_code"], 9);
+    let log = fs::read_to_string(env.data.join("logs/apkm.log")).unwrap_or_default();
+    assert!(
+        log.contains(&format!(
+            "state pin updated to catalog pin {} after rollback",
+            cert_b_hex
+        )),
+        "{log}"
+    );
+}

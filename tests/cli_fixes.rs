@@ -782,3 +782,33 @@ fn doctor_reports_ghostlock_probe_failure_and_selects_shizuku() {
     assert!(s.contains("[PASS] shizuku: rish runs as uid 2000"), "{s}");
     assert!(s.contains("[PASS] backend: shizuku (auto)"), "{s}");
 }
+
+#[test]
+fn auto_backend_failure_redacts_uid_like_rish_output() {
+    let env = TestEnv::new();
+    write_exec(
+        &env.bin_dir.join("pm"),
+        "#!/bin/sh\necho 'package:com.example.fake versionCode:1'\n",
+    );
+    write_exec(
+        &env.home.join("rish"),
+        "#!/bin/sh\necho '123456789'\nexit 0\n",
+    );
+    write_exec(
+        &env.bin_dir.join("su"),
+        "#!/bin/sh\necho 'su: denied' >&2\nexit 1\n",
+    );
+    let out = env.run_env(
+        &["uninstall", "-y", "com.example.fake"],
+        &[("APKM_BACKEND", "auto"), ("GITHUB_TOKEN", "123456789")],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let combined = format!("{}\n{}", TestEnv::stdout(&out), TestEnv::stderr(&out));
+    assert!(!combined.contains("123456789"), "{combined}");
+    assert!(
+        combined.contains("did not answer as uid 2000"),
+        "{combined}"
+    );
+    assert!(combined.contains("shizuku:"), "{combined}");
+    assert!(!combined.contains("panicked"), "{combined}");
+}

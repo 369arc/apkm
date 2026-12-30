@@ -13,17 +13,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   differ but the installed certificate already matches the catalog pin (for
   example after manually reinstalling an app with a new signer), the state pin
   is treated as stale instead of failing with `PIN_CONFLICT`. A warning is
-  printed and logged, the check continues with the catalog pin, and a
-  successful install/rollback updates the state pin. All other combinations
-  keep the previous `PIN_CONFLICT` / `SIGNATURE_MISMATCH` / `CERT_PIN_MISMATCH`
-  behavior.
+  printed and logged (`... — will update state pin after a successful
+  install`, or `... after a successful rollback` for rollback), the check
+  continues with the catalog pin, and a successful install/rollback updates
+  the state pin. If the app is already current (same versionCode, no
+  `--reinstall`), nothing is installed: only `cert_sha256` and `updated_at` of
+  the existing state record are refreshed (version fields are preserved) and
+  a `state pin updated to catalog pin <new> (already current; no install
+  needed)` notice is printed/logged. All other combinations keep the previous
+  `PIN_CONFLICT` / `SIGNATURE_MISMATCH` / `CERT_PIN_MISMATCH` behavior.
 - Clearer backend auto-detection errors: `no working install backend found`
   now includes a line per backend with the concrete reason (missing or
-  unresponsive `rish` with a short redacted output line, `ghostlock` probe
-  failure, `su` root/`cmd package list packages` failure) and a hint to run
-  `apkm doctor` and restart/reinstall Shizuku if needed. `doctor` shares the
-  same probe diagnostics.
-- Test suite now 234 tests.
+  unresponsive `rish` with a short redacted output line and uid parsing from
+  the redacted text, `ghostlock` probe failure, `su` root/`cmd package list
+  packages` failure) and a hint to run `apkm doctor`, configure `backend` in
+  `config.json` / set `APKM_BACKEND`, and restart/reinstall Shizuku if needed.
+  `doctor` shares the same probe diagnostics.
+- Test suite now 240 tests.
 
 ## [0.2.1] - 2026-12-30
 

@@ -300,21 +300,23 @@ pub fn probe_rish_detailed(ctx: &Ctx) -> RishProbe {
         }
     };
     let text = combine_output(&out);
+    let clean = ctx.redact(&text);
     let uid = if out.timed_out {
         None
     } else {
         // rish (ShizukuShellLoader) prints remote stdout/stderr on its own stderr.
-        text.lines().find_map(|l| l.trim().parse::<u32>().ok())
+        // Search the redacted text so a configured token can never leak via uid.
+        clean.lines().find_map(|l| l.trim().parse::<u32>().ok())
     };
     let detail = if uid.is_some() {
         None
     } else if out.timed_out {
-        Some(match first_output_line(ctx, &text) {
+        Some(match first_output_line(ctx, &clean) {
             Some(line) => clip_reason(&format!("timed out: {}", line), 120),
             None => "timed out".to_string(),
         })
     } else {
-        Some(match first_output_line(ctx, &text) {
+        Some(match first_output_line(ctx, &clean) {
             Some(line) => line,
             None => format!("no uid in output (exit code {:?})", out.code),
         })
@@ -481,8 +483,9 @@ impl BackendDiagnostics {
              ghostlock: {}\n  su: {}\n  shizuku: {}\n  \
              hint: the backend is how apkm runs `cmd package install`: Shizuku/rish \
              (Shizuku app running and Termux authorized), a root helper (`ghostlock_root`), \
-             or `su`. Run `apkm doctor` for details. If you uninstalled or reinstalled \
-             Shizuku, start it again (or reinstall it via adb/root) so rish works.",
+             or `su` — or configure `backend` in config.json / set `APKM_BACKEND`. Run \
+             `apkm doctor` for details. If you uninstalled or reinstalled Shizuku, start \
+             it again (or reinstall it via adb/root) so rish works.",
             self.ghostlock_status(ghostlock_root),
             self.su_status(),
             self.rish.resolve_detail(),
@@ -1466,5 +1469,98 @@ mod tests {
         assert_eq!(un, PmResult::Success);
         assert!(device::package_paths(&ctx, "com.example.app").is_err());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn diagnostics_test_ctx(token: Option<&str>) -> Ctx {
+        let base = std::env::temp_dir().join(format!(
+            "apkm-backend-diag-test-{}-{}",
+            std::process::id(),
+            random_hex(4)
+        ));
+        let env = crate::context::Env::for_test(
+            base.join("home"),
+            base.join("data"),
+            base.join("config.json"),
+        );
+        let cfg = crate::config::Config {
+            github_token: token.map(|s| s.to_string()),
+            ..crate::config::Config::default()
+        };
+        let (ui, _) = Ui::for_test(crate::ui::UiOpts::plain());
+        Ctx::new(env, cfg, ui)
+    }
+
+    fn rish_probe(uid: Option<u32>, detail: Option<&str>, not_found: bool) -> RishProbe {
+        RishProbe {
+            path: PathBuf::from("/data/local/tmp/rish"),
+            uid,
+            not_found,
+            detail: detail.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn clip_reason_limits_and_first_output_line_redacts() {
+        let long = "x".repeat(500);
+        let clipped = clip_reason(&long, 120);
+        assert_eq!(clipped.chars().count(), 120);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clip_reason("short", 120), "short");
+
+        let token = "ghp_supersecrettoken123";
+        let ctx = diagnostics_test_ctx(Some(token));
+        let raw = format!(
+            "  error with {} and {}\nsecond line\n",
+            token,
+            "y".repeat(300)
+        );
+        let line = first_output_line(&ctx, &raw).unwrap();
+        assert!(line.contains("***"), "{line}");
+        assert!(!line.contains(token), "{line}");
+        assert!(line.chars().count() <= 120, "{line}");
+        assert!(!line.contains('\n'), "{line}");
+    }
+
+    #[test]
+    fn auto_kind_precedence_matrix() {
+        let ok_rish = rish_probe(Some(2000), None, false);
+        let bad_rish = rish_probe(None, Some("Request timeout"), false);
+        assert_eq!(
+            BackendDiagnostics::new(ok_rish.clone(), true, true, true).auto_kind(),
+            Some(BackendKind::Ghostlock)
+        );
+        assert_eq!(
+            BackendDiagnostics::new(ok_rish.clone(), false, true, true).auto_kind(),
+            Some(BackendKind::Su)
+        );
+        assert_eq!(
+            BackendDiagnostics::new(ok_rish, false, false, false).auto_kind(),
+            Some(BackendKind::Shizuku)
+        );
+        assert_eq!(
+            BackendDiagnostics::new(bad_rish.clone(), false, true, true).auto_kind(),
+            Some(BackendKind::Su)
+        );
+        assert_eq!(
+            BackendDiagnostics::new(bad_rish, false, false, false).auto_kind(),
+            None
+        );
+    }
+
+    #[test]
+    fn failure_message_lists_backends_and_hint() {
+        let diag = BackendDiagnostics::new(
+            rish_probe(None, Some("Request timeout"), false),
+            false,
+            false,
+            false,
+        );
+        let msg = diag.failure_message("/data/local/tmp/ghostlock-root");
+        assert!(msg.contains("ghostlock:"), "{msg}");
+        assert!(msg.contains("su:"), "{msg}");
+        assert!(msg.contains("shizuku:"), "{msg}");
+        assert!(msg.contains("config.json"), "{msg}");
+        assert!(msg.contains("APKM_BACKEND"), "{msg}");
+        assert!(msg.contains("apkm doctor"), "{msg}");
     }
 }

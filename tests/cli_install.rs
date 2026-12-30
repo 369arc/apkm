@@ -421,7 +421,7 @@ fn stale_state_pin_is_reconciled_when_installed_matches_catalog() {
     );
     let s = TestEnv::stdout(&out);
     let warning = format!(
-        "state pin {} for com.example.testapp is stale; installed certificate matches catalog pin {} — updating state pin",
+        "state pin {} for com.example.testapp is stale; installed certificate matches catalog pin {} — will update state pin after a successful install",
         cert_a_hex, cert_b_hex
     );
     assert!(s.contains(&warning), "{s}");
@@ -437,6 +437,102 @@ fn stale_state_pin_is_reconciled_when_installed_matches_catalog() {
     );
     let log = fs::read_to_string(env.data.join("logs/apkm.log")).unwrap_or_default();
     assert!(log.contains(&warning), "{log}");
+}
+
+#[test]
+fn stale_state_pin_is_updated_when_already_current() {
+    let cert_b = fake_cert_der(0x11);
+    let cert_b_hex = cert_sha256(&cert_b);
+    let cert_a = fake_cert_der(0x22);
+    let cert_a_hex = cert_sha256(&cert_a);
+
+    let env = TestEnv::new();
+    let cat = catalog_json(&[app_json(
+        "testapp",
+        "com.example.testapp",
+        "example/testapp",
+        &["app.apk"],
+        Some(&cert_b_hex),
+        false,
+    )]);
+    env.add_local_repo("extra", &cat);
+    let mut pkg = MockPkg::new("com.example.testapp", 10, "1.0.0");
+    pkg.cert_sha256 = Some(cert_b_hex.clone());
+    env.write_mock(&[pkg]);
+
+    // Release versionName is newer than installed, but its APK has the same
+    // versionCode 10 -> plan runs, download verifies, runtime hits AlreadyCurrent.
+    let apk = make_apk(&cert_b, "v3");
+    publish(&env, "v1.0.1", 10, "1.0.1", &apk, None);
+    assert_eq!(env.run(&["update"]).status.code(), Some(0));
+
+    // Stale state pin from the old signer; version fields intentionally stale
+    // to prove AlreadyCurrent only refreshes cert_sha256/updated_at.
+    fs::write(
+        env.data.join("state.json"),
+        serde_json::json!({
+            "schema": 1,
+            "installed": {
+                "com.example.testapp": {
+                    "cert_sha256": cert_a_hex,
+                    "version_code": 1,
+                    "version_name": "old",
+                    "release_tag": "v0-old",
+                    "app_id": "testapp",
+                    "updated_at": 1
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = env.run(&["install", "testapp"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    assert!(
+        s.contains(&format!(
+            "state pin {} for com.example.testapp is stale; installed certificate matches catalog pin {} — will update state pin after a successful install",
+            cert_a_hex, cert_b_hex
+        )),
+        "{s}"
+    );
+    assert!(
+        s.contains(&format!(
+            "state pin updated to catalog pin {} (already current; no install needed)",
+            cert_b_hex
+        )),
+        "{s}"
+    );
+    assert!(s.contains("Already current."), "{s}");
+    let state = env.read_state();
+    let rec = &state["installed"]["com.example.testapp"];
+    assert_eq!(rec["cert_sha256"], cert_b_hex);
+    assert_eq!(rec["version_code"], 1);
+    assert_eq!(rec["version_name"], "old");
+    assert_eq!(rec["release_tag"], "v0-old");
+    assert!(rec["updated_at"].as_i64().unwrap() > 1);
+
+    let out = env.run(&["info", "testapp"]);
+    assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
+    let s = TestEnv::stdout(&out);
+    assert!(!s.contains("CONFLICT"), "{s}");
+    assert!(
+        s.contains(&format!("{} (catalog+state)", cert_b_hex)),
+        "{s}"
+    );
+
+    // The next install no longer reports a stale pin.
+    let out = env.run(&["install", "testapp"]);
+    assert_eq!(out.status.code(), Some(0), "{}", TestEnv::stderr(&out));
+    let s = TestEnv::stdout(&out);
+    assert!(!s.contains("is stale"), "{s}");
 }
 
 #[test]

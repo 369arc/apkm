@@ -1244,7 +1244,7 @@ fn execute_item_inner(
     .map_err(|msg| anyhow!("{}", msg))?;
     if let Some(stale) = &policy_check.stale_state_pin {
         let msg = format!(
-            "warning: state pin {} for {} is stale; installed certificate matches catalog pin {} — updating state pin",
+            "warning: state pin {} for {} is stale; installed certificate matches catalog pin {} — will update state pin after a successful install",
             stale.old, app.package, stale.new
         );
         ctx.ui.warn(&msg);
@@ -1259,6 +1259,22 @@ fn execute_item_inner(
                 true,
                 &format!("versionCode {} is already installed", new_vc),
             );
+            if let Some(stale) = &policy_check.stale_state_pin {
+                let mut st = state::load_state(ctx)?;
+                if let Some(rec) = st.installed.get_mut(&app.package) {
+                    // Only the pin timestamp/identity are refreshed; version
+                    // fields stay untouched because no install happened.
+                    rec.cert_sha256 = stale.new.clone();
+                    rec.updated_at = now_unix();
+                    state::save_state(ctx, &st)?;
+                    let msg = format!(
+                        "state pin updated to catalog pin {} (already current; no install needed)",
+                        stale.new
+                    );
+                    ctx.ui.warn(&msg);
+                    ctx.log(&msg);
+                }
+            }
             ctx.ui.line("Already current.");
             return Ok(ExecOutcome::AlreadyCurrent);
         }
@@ -2492,7 +2508,7 @@ pub fn cmd_rollback(ctx: &mut Ctx, app_arg: &str, to: Option<i64>) -> Result<u8>
     );
     if let Some(stale_pin) = &stale {
         let msg = format!(
-            "warning: state pin {} for {} is stale; installed certificate matches catalog pin {} — updating state pin",
+            "warning: state pin {} for {} is stale; installed certificate matches catalog pin {} — will update state pin after a successful rollback",
             stale_pin.old, app.package, stale_pin.new
         );
         ctx.ui.warn(&msg);
@@ -2629,6 +2645,12 @@ pub fn cmd_rollback(ctx: &mut Ctx, app_arg: &str, to: Option<i64>) -> Result<u8>
         Some(&app.id),
     );
     state::save_state(ctx, &st)?;
+    if let Some(stale_pin) = &stale {
+        ctx.log(&format!(
+            "state pin updated to catalog pin {} after rollback",
+            stale_pin.new
+        ));
+    }
     ctx.log(&format!(
         "rollback: {} ({}) {} -> {}",
         app.id, app.package, inst_vc, backup_vc
@@ -3049,20 +3071,13 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
             false,
         );
         let (be_ok, be_detail) = match setting.as_str() {
-            "auto" => {
-                if rish_ok && ghost_ok {
-                    (true, "ghostlock (auto)".to_string())
-                } else if su_ok {
-                    (true, "su (auto)".to_string())
-                } else if rish_ok {
-                    (true, "shizuku (auto)".to_string())
-                } else {
-                    (
-                        false,
-                        "none available (tried ghostlock, su, shizuku)".to_string(),
-                    )
-                }
-            }
+            "auto" => match diag.auto_kind() {
+                Some(kind) => (true, format!("{} (auto)", kind.name())),
+                None => (
+                    false,
+                    "none available (tried ghostlock, su, shizuku)".to_string(),
+                ),
+            },
             "ghostlock" => (
                 rish_ok && ghost_ok,
                 format!(
