@@ -1185,8 +1185,20 @@ fn add_asset_glob_applies_common_candidate_filter() {
         let out = env.run(&["add", repo, "--asset", glob, "-y"]);
         assert_eq!(out.status.code(), Some(1), "{}", TestEnv::stdout(&out));
         let err = TestEnv::stderr(&out);
-        assert!(err.contains("after filtering"), "{err}");
-        assert!(err.contains(name), "{err}");
+        assert!(err.contains("no installable APK matched"), "{err}");
+        let reason = if name.contains("debug") {
+            "debug build"
+        } else {
+            "unsupported ABI: x86_64"
+        };
+        assert!(
+            err.contains(&format!("skipped {}: {}", name, reason)),
+            "{err}"
+        );
+        assert!(
+            err.contains("hint: debug builds are never auto-selected"),
+            "{err}"
+        );
         assert!(!env.data.join("local-catalog.json").exists());
     }
 }
@@ -1247,12 +1259,18 @@ fn add_url_hint_on_filtered_asset_warns_and_falls_back() {
             TestEnv::stderr(&out)
         );
         let s = TestEnv::stdout(&out);
-        if hint != "app-arm64-v8a-1.0.0.apk" {
+        if hint == "app-debug-1.0.0.apk" {
             assert!(
-                s.contains("from the URL is not usable for this device"),
+                s.contains("from the URL skipped: debug build; choosing from other APK assets"),
                 "{hint}: {s}"
             );
-            assert!(s.contains("choosing from other APK assets"), "{hint}: {s}");
+        } else if hint == "app-x86_64-1.0.0.apk" {
+            assert!(
+                s.contains(
+                    "from the URL skipped: unsupported ABI: x86_64; choosing from other APK assets"
+                ),
+                "{hint}: {s}"
+            );
         } else {
             assert!(s.contains("Using asset from URL"), "{hint}: {s}");
         }
@@ -1571,4 +1589,145 @@ fn add_single_number_version_token_derives_clock_glob() {
         av["apps"]["clock"]["selected"][0]["name"],
         "clock-10-foss-release.apk"
     );
+}
+
+#[test]
+fn add_termux_style_debug_only_release_explains_skipped_assets() {
+    let env = TestEnv::new();
+    let repo = "termux/termux-app";
+    let names = [
+        "termux-app_v0.118.3+github-debug_arm64-v8a.apk",
+        "termux-app_v0.118.3+github-debug_universal.apk",
+        "termux-app_v0.118.3+github-debug_x86_64.apk",
+        "termux-app_v0.118.3+github-debug_sha256sums",
+    ];
+    let urls: Vec<String> = names.iter().map(|n| gh_url(repo, "v0.118.3", n)).collect();
+    let specs_arr: Vec<(&str, u64, &str, Option<&str>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, 10u64, urls[i].as_str(), None))
+        .collect();
+    env.write_latest(repo, "v0.118.3", &specs_arr, None);
+
+    let out = env.run(&["add", repo]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}",
+        TestEnv::stdout(&out)
+    );
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("no compatible APK assets in release 'v0.118.3' of termux/termux-app"),
+        "{err}"
+    );
+    assert!(
+        err.contains("skipped termux-app_v0.118.3+github-debug_arm64-v8a.apk: debug build"),
+        "{err}"
+    );
+    assert!(
+        err.contains("skipped termux-app_v0.118.3+github-debug_universal.apk: debug build"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "skipped termux-app_v0.118.3+github-debug_x86_64.apk: debug build (unsupported ABI: x86_64)"
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("(non-APK assets ignored: termux-app_v0.118.3+github-debug_sha256sums)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: debug builds are never auto-selected; upstream builds may be signed with a different key than F-Droid/Play builds"),
+        "{err}"
+    );
+    assert!(!env.data.join("local-catalog.json").exists());
+}
+
+#[test]
+fn add_asset_glob_debug_reports_reason_and_hint() {
+    let env = TestEnv::new();
+    let repo = "example/rels";
+    let names = ["app-debug-1.0.0.apk", "app-release-1.0.0.apk"];
+    let urls: Vec<String> = names.iter().map(|n| gh_url(repo, "v1.0.0", n)).collect();
+    let specs: Vec<(&str, u64, &str, Option<&str>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, 10u64, urls[i].as_str(), None))
+        .collect();
+    env.write_latest(repo, "v1.0.0", &specs, None);
+
+    let out = env.run(&["add", repo, "--asset", "*debug*.apk", "-y"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("no installable APK matched '*debug*.apk' in example/rels v1.0.0"),
+        "{err}"
+    );
+    assert!(
+        err.contains("skipped app-debug-1.0.0.apk: debug build"),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: debug builds are never auto-selected"),
+        "{err}"
+    );
+    assert!(err.contains("different key"), "{err}");
+    assert!(!err.contains("app-release-1.0.0.apk"), "{err}");
+    assert!(!env.data.join("local-catalog.json").exists());
+}
+
+#[test]
+fn add_release_without_apk_assets_lists_assets() {
+    let env = TestEnv::new();
+    let repo = "example/noapk";
+    let names = ["notes.txt", "app.aab"];
+    let urls: Vec<String> = names.iter().map(|n| gh_url(repo, "v1.0.0", n)).collect();
+    let specs: Vec<(&str, u64, &str, Option<&str>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, 10u64, urls[i].as_str(), None))
+        .collect();
+    env.write_latest(repo, "v1.0.0", &specs, None);
+
+    let out = env.run(&["add", repo]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("no compatible APK assets in release 'v1.0.0' of example/noapk"),
+        "{err}"
+    );
+    assert!(
+        err.contains("(no .apk assets in this release; assets: notes.txt, app.aab)"),
+        "{err}"
+    );
+    assert!(!err.contains("skipped "), "{err}");
+    assert!(
+        err.contains("hint: debug builds are never auto-selected"),
+        "{err}"
+    );
+    assert!(!env.data.join("local-catalog.json").exists());
+}
+
+#[test]
+fn add_only_x86_64_apk_reports_unsupported_abi() {
+    let env = TestEnv::new();
+    let repo = "example/x86only";
+    let name = "app-x86_64.apk";
+    let url = gh_url(repo, "v1.0.0", name);
+    env.write_latest(repo, "v1.0.0", &[(name, 10u64, &url, None)], None);
+    let out = env.run(&["add", repo]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(
+        err.contains("skipped app-x86_64.apk: unsupported ABI: x86_64"),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: debug builds are never auto-selected"),
+        "{err}"
+    );
+    assert!(!env.data.join("local-catalog.json").exists());
 }

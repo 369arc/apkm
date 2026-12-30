@@ -213,8 +213,11 @@ apkm add https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-
    repository name); `name` from `--name`, APK label or repo; `package`/`repo`/
    `source` from the APK and target; `asset` derived from the selected file name
    by replacing the version-like token with `*` (for example
-   `shizuku-v13.6.0.r1086.2650830c-release.apk` → `shizuku-*-release.apk`).
-   fnmatch metacharacters in the literal parts are escaped; if the derived glob
+   `shizuku-v13.6.0.r1086.2650830c-release.apk` → `shizuku-*-release.apk`,
+   `clock-10-foss-release.apk` → `clock-*-foss-release.apk`). Only the first
+   multi-part token is generalized; subsequent standalone numbers stay literal
+   (`app-1.2.3-b-10.apk` → `app-*-b-10.apk`), so re-run `add` if the tail
+   changes. fnmatch metacharacters in the literal parts are escaped; if the derived glob
    has no alphanumeric literal before `*` (for example `*.apk` from
    `1.2.3.apk`) or matches more than one asset in the release (or none
    uniquely), the exact escaped file name is used and a warning is printed;
@@ -503,7 +506,7 @@ Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CON
 ## Testing / Development
 
 ```sh
-cargo test --locked                         # 223 tests: 151 unit + 72 integration, hermetic
+cargo test --locked                         # 229 tests: 153 unit + 76 integration, hermetic
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ./scripts/build-android.sh                  # release build for aarch64-linux-android (NDK r29, --locked)
@@ -526,7 +529,12 @@ tests/               CLI integration tests with hermetic fakes (cli_*.rs, common
 
 ## Verified on a real device
 
-Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish in v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes. Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, interactive prompts, and the v0.2.x `add` / local-catalog / `remove` / `uninstall` flows (covered by hermetic tests/fakes).
+Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish:
+
+- v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes.
+- v0.2.0/v0.2.1 (30.12): `add` (including single-number version globs such as `clock-10-foss-release.apk` and clear skipped-asset errors), the local catalog, and `remove`/`uninstall` including the interactive data-handling menu and `--keep-data`/`--delete-data`/`-y`/non-TTY defaults.
+
+Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, and the interactive asset-selection menu with multiple candidates (covered by hermetic tests/fakes).
 
 ## Limitations & caveats
 

@@ -361,30 +361,59 @@ fn name_has_token(lower: &str, token: &str) -> bool {
     false
 }
 
+fn artifact_skip_reason(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains(".idsig") {
+        return Some("signature sidecar");
+    }
+    if lower.contains(".aab") {
+        return Some("bundle archive");
+    }
+    if !lower.ends_with(".apk") {
+        return Some("not an APK asset");
+    }
+    for (tok, reason) in [
+        ("debug", "debug build"),
+        ("symbols", "symbols artifact"),
+        ("mapping", "mapping file"),
+        ("sources", "sources artifact"),
+        ("sha256", "checksum artifact"),
+        ("checksums", "checksum artifact"),
+        ("checksum", "checksum artifact"),
+    ] {
+        if name_has_token(&lower, tok) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
 /// Whether a release asset name looks like a single application APK (as
 /// opposed to signatures, bundles, debug/symbol/source/checksum artifacts).
 pub fn is_candidate_apk(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if !lower.ends_with(".apk") {
-        return false;
+    artifact_skip_reason(name).is_none()
+}
+
+/// Why an asset is not an installable candidate on this device, or `None`
+/// when it passes [`filter_device_candidates`]. This is the single source of
+/// truth for auto-selection, `--asset` and URL hints.
+pub fn skip_reason(name: &str, device_abis: &[String]) -> Option<String> {
+    let artifact = artifact_skip_reason(name);
+    let device_set: Vec<String> = device_abis.iter().map(|a| canonical_abi(a)).collect();
+    let unsupported: Vec<&'static str> = abi_tokens_in_name(name)
+        .into_iter()
+        .filter(|t| !device_set.iter().any(|d| d == t))
+        .collect();
+    match (artifact, unsupported.is_empty()) {
+        (Some(reason), true) => Some(reason.to_string()),
+        (Some(reason), false) => Some(format!(
+            "{} (unsupported ABI: {})",
+            reason,
+            unsupported.join(", ")
+        )),
+        (None, false) => Some(format!("unsupported ABI: {}", unsupported.join(", "))),
+        (None, true) => None,
     }
-    if lower.contains(".idsig") || lower.contains(".aab") {
-        return false;
-    }
-    for tok in [
-        "debug",
-        "symbols",
-        "mapping",
-        "sources",
-        "sha256",
-        "checksums",
-        "checksum",
-    ] {
-        if name_has_token(&lower, tok) {
-            return false;
-        }
-    }
-    true
 }
 
 fn abi_rank(name: &str, device_abis: &[String]) -> u8 {
@@ -425,14 +454,9 @@ pub fn rank_assets(assets: Vec<AssetInfo>, device_abis: &[String]) -> Vec<AssetI
 /// hints: only application APKs whose ABI tokens are all supported by the
 /// device.
 pub fn filter_device_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<AssetInfo> {
-    let device_set: Vec<String> = device_abis.iter().map(|a| canonical_abi(a)).collect();
     assets
         .iter()
-        .filter(|a| is_candidate_apk(&a.name))
-        .filter(|a| {
-            let tokens = abi_tokens_in_name(&a.name);
-            tokens.is_empty() || tokens.iter().all(|t| device_set.iter().any(|d| d == t))
-        })
+        .filter(|a| skip_reason(&a.name, device_abis).is_none())
         .cloned()
         .collect()
 }
@@ -928,6 +952,57 @@ mod tests {
         );
         assert_eq!(glob, "clock-10-foss-release.apk");
         assert!(warn.unwrap().contains("matches 2 assets"));
+    }
+
+    #[test]
+    fn skip_reasons_table() {
+        let dev = vec!["arm64-v8a".to_string(), "armeabi-v7a".to_string()];
+        assert_eq!(
+            skip_reason("notes.txt", &dev).as_deref(),
+            Some("not an APK asset")
+        );
+        assert_eq!(
+            skip_reason("app.apk.idsig", &dev).as_deref(),
+            Some("signature sidecar")
+        );
+        assert_eq!(
+            skip_reason("app.aab", &dev).as_deref(),
+            Some("bundle archive")
+        );
+        assert_eq!(
+            skip_reason("app-debug.apk", &dev).as_deref(),
+            Some("debug build")
+        );
+        assert_eq!(
+            skip_reason("app-debug-x86_64.apk", &dev).as_deref(),
+            Some("debug build (unsupported ABI: x86_64)")
+        );
+        assert_eq!(
+            skip_reason("app-x86_64.apk", &dev).as_deref(),
+            Some("unsupported ABI: x86_64")
+        );
+        assert_eq!(
+            skip_reason("app-symbols.apk", &dev).as_deref(),
+            Some("symbols artifact")
+        );
+        assert_eq!(
+            skip_reason("app-mapping.apk", &dev).as_deref(),
+            Some("mapping file")
+        );
+        assert_eq!(
+            skip_reason("app-sources.apk", &dev).as_deref(),
+            Some("sources artifact")
+        );
+        assert_eq!(
+            skip_reason("app-sha256.apk", &dev).as_deref(),
+            Some("checksum artifact")
+        );
+        assert_eq!(
+            skip_reason("app-checksums.apk", &dev).as_deref(),
+            Some("checksum artifact")
+        );
+        assert_eq!(skip_reason("app-release.apk", &dev), None);
+        assert_eq!(skip_reason("app-arm64-v8a.apk", &dev), None);
     }
 
     #[test]

@@ -15,7 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded by `[._-]`/string edges; digits inside ABI/alphanumeric tokens like
   `x86_64`, `arm64`, `v8a`, `g990b`, or bracketed `[1]` stay literal).
   Previously the exact file name was saved and the next release was not found
-  by `update`. Test suite now 223 tests.
+  by `update`.
+- Restored multi-part version globs for glued prefixes (`miui14.2.1.apk` →
+  `miui*.apk`, `app-r1.2.3.apk` → `app-r*.apk`, `app2.1.0.apk` → `app*.apk`,
+  `AV1.2.3.apk` → `AV*.apk`) after ABI masking, and accept Unicode literal
+  prefixes (`сборка-10-release.apk` → `сборка-*-release.apk`) when checking that
+  a derived glob is not too broad.
+- `apkm add` now explains why release assets were skipped (`not an APK asset`,
+  `signature sidecar`, `bundle archive`, `debug build`, `symbols artifact`,
+  `mapping file`, `sources artifact`, `checksum artifact`,
+  `unsupported ABI: …`, including combinations like
+  `debug build (unsupported ABI: x86_64)`) in auto-selection, `--asset` and URL
+  hint warnings, with a hint that debug builds are never auto-selected and
+  upstream builds may use a different signing key. Test suite now 229 tests.
 
 ## [0.2.0] - 2026-12-30
 

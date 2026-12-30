@@ -1883,6 +1883,9 @@ fn cmd_add_inner(
     Ok(0)
 }
 
+const ADD_SKIP_HINT: &str =
+    "hint: debug builds are never auto-selected; upstream builds may be signed with a different key than F-Droid/Play builds";
+
 fn choose_release_asset(
     ctx: &mut Ctx,
     target: &AddTarget,
@@ -1912,15 +1915,17 @@ fn choose_release_asset(
         }
         let matches = add::filter_device_candidates(&raw_matches, &device.abis);
         if matches.is_empty() {
-            let filtered: Vec<String> = raw_matches.iter().map(|a| a.name.clone()).collect();
-            bail!(
-                "no installable APK matched '{}' in {} {} after filtering (filtered out: [{}]); release assets: [{}]",
-                glob,
-                target.repo,
-                release.tag_name,
-                filtered.join(", "),
-                all_names.join(", ")
-            );
+            let mut lines = vec![format!(
+                "no installable APK matched '{}' in {} {}",
+                glob, target.repo, release.tag_name
+            )];
+            for a in &raw_matches {
+                let reason = add::skip_reason(&a.name, &device.abis)
+                    .unwrap_or_else(|| "not an installable APK".to_string());
+                lines.push(format!("  skipped {}: {}", a.name, reason));
+            }
+            lines.push(ADD_SKIP_HINT.to_string());
+            bail!("{}", lines.join("\n"));
         }
         let ranked = add::rank_assets(matches, &device.abis);
         return pick_asset(
@@ -1945,13 +1950,15 @@ fn choose_release_asset(
                     .line(&format!("Using asset from URL: {}", found.name));
                 return Ok(found.clone());
             }
+            let reason = add::skip_reason(&found.name, &device.abis)
+                .unwrap_or_else(|| "not an installable APK".to_string());
             ctx.ui.warn(&format!(
-                "asset '{}' from the URL is not usable for this device (filtered out); choosing from other APK assets",
-                found.name
+                "asset '{}' from the URL skipped: {}; choosing from other APK assets",
+                found.name, reason
             ));
             ctx.log(&format!(
-                "add: asset hint {} from URL filtered out; falling back to APK candidates",
-                found.name
+                "add: asset hint {} from URL skipped: {}; falling back to APK candidates",
+                found.name, reason
             ));
         } else {
             ctx.ui.warn(&format!(
@@ -1962,12 +1969,41 @@ fn choose_release_asset(
     }
     let candidates = add::apk_candidates(&release.assets, &device.abis);
     if candidates.is_empty() {
-        bail!(
-            "no compatible APK assets found in release '{}' of {}; release assets: [{}]",
-            release.tag_name,
-            target.repo,
-            all_names.join(", ")
-        );
+        let mut lines = vec![format!(
+            "no compatible APK assets in release '{}' of {}",
+            release.tag_name, target.repo
+        )];
+        let apk_assets: Vec<&crate::model::AssetInfo> = release
+            .assets
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
+            .collect();
+        if apk_assets.is_empty() {
+            lines.push(format!(
+                "  (no .apk assets in this release; assets: {})",
+                all_names.join(", ")
+            ));
+        } else {
+            for a in &apk_assets {
+                let reason = add::skip_reason(&a.name, &device.abis)
+                    .unwrap_or_else(|| "not an installable APK".to_string());
+                lines.push(format!("  skipped {}: {}", a.name, reason));
+            }
+            let non_apk: Vec<&str> = release
+                .assets
+                .iter()
+                .filter(|a| !a.name.to_ascii_lowercase().ends_with(".apk"))
+                .map(|a| a.name.as_str())
+                .collect();
+            if !non_apk.is_empty() {
+                lines.push(format!(
+                    "  (non-APK assets ignored: {})",
+                    non_apk.join(", ")
+                ));
+            }
+        }
+        lines.push(ADD_SKIP_HINT.to_string());
+        bail!("{}", lines.join("\n"));
     }
     let (suggested, _) = add::resolve_asset_glob(&candidates[0].name, &all_names);
     pick_asset(
