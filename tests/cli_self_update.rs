@@ -1,3 +1,9 @@
+//! Hermetic tests for `apkm self-update`.
+//!
+//! These tests require the debug profile (`cargo test`, not `--release`):
+//! the `APKM_SELF_EXE` target-path seam is compiled only with
+//! `cfg(debug_assertions)` so release binaries ignore it.
+
 mod common;
 
 use common::{AssetSpec, TestEnv};
@@ -400,6 +406,16 @@ fn missing_asset_for_architecture_lists_release_assets() {
             ("SHA256SUMS", b"deadbeef  x\n".to_vec(), None),
         ],
     );
+
+    // `--check` also fails (exit 1) when no asset matches the architecture.
+    let out = run_self(&env, &target, &["--check"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = TestEnv::stderr(&out);
+    assert!(err.contains("no release asset matching"), "{err}");
+    assert!(err.contains(other), "{err}");
+    assert!(err.contains("SHA256SUMS"), "{err}");
+    assert_eq!(fs::read(&target).unwrap(), old);
+    assert!(!backup_path(&env, "0.3.0").exists());
 
     let out = run_self(&env, &target, &[], &[]);
     assert_eq!(out.status.code(), Some(1));

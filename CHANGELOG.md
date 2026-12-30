@@ -35,10 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     denied ...; update manually by copying <asset> to <path>`.
   - Plain non-TTY output, `-q` shows only errors and the final
     `Updated apkm <old> → <new>` plus the backup path; no confirmation prompt.
+  - Strict numeric validation: release tags must be `vX.Y.Z` / `X.Y.Z`
+    (suffixes like `-rc.1`, `-stable`, `0.3.0foo` and empty segments are
+    rejected); the current compiled version is validated the same way before
+    any request. `--check` exits 0 when a status was obtained and 1 when the
+    check failed (API/404/rate-limit, invalid tag, missing architecture asset).
+  - Replaceability checks also use `access(2)` (`R_OK|W_OK` for the target,
+    `W_OK|X_OK` for its directory), so permission problems are reported before
+    any download.
   - `apkm doctor` gained a non-critical `self-update` check for target
-    writability. Test-only seam: `APKM_SELF_EXE` overrides the target path in
-    hermetic tests.
-- Test suite now 258 tests (161 unit + 97 integration, including 14 new
+    writability. Test-only seam: in debug builds only, `APKM_SELF_EXE`
+    overrides the target path in hermetic tests; release builds ignore it.
+- Test suite now 260 tests (163 unit + 97 integration, including 14 new
   `self-update` integration tests).
 
 ## [0.2.2] - 2026-12-30

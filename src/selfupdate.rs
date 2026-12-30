@@ -2,8 +2,10 @@
 //! GitHub release asset of `369arc/apkm`.
 
 use std::cmp::Ordering;
+use std::ffi::CString;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,7 +19,7 @@ use crate::model::{AssetInfo, Release};
 use crate::proc::{self, RunOpts};
 use crate::ui::Ui;
 use crate::util::{format_size, make_temp_dir};
-use crate::version::{cmp_numeric, parse_numeric_version};
+use crate::version::cmp_numeric;
 
 /// GitHub repository that publishes apkm itself.
 pub const SELF_REPO: &str = "369arc/apkm";
@@ -35,11 +37,14 @@ pub struct SelfUpdateOpts {
     pub force: bool,
 }
 
-/// Target binary path: `APKM_SELF_EXE` (test-only seam) or the running binary.
+/// Target binary path: the running binary, or `APKM_SELF_EXE` in debug builds.
 ///
-/// `APKM_SELF_EXE` exists only so hermetic integration tests can point the
-/// replacement at a scratch file instead of the test harness binary.
+/// `APKM_SELF_EXE` is a test-only seam compiled only in debug builds
+/// (`#[cfg(debug_assertions)]`) so hermetic integration tests can point the
+/// replacement at a scratch file instead of the test harness binary. Release
+/// builds ignore the environment variable entirely.
 pub fn target_path() -> Result<PathBuf> {
+    #[cfg(debug_assertions)]
     if let Some(v) = std::env::var_os("APKM_SELF_EXE") {
         if !v.is_empty() {
             return Ok(PathBuf::from(v));
@@ -68,23 +73,43 @@ pub fn current_arch_suffix() -> Result<&'static str> {
     })
 }
 
-/// Release version from a tag: strip one leading `v`/`V`.
+/// Strict dotted numeric version: one or more non-empty ASCII-digit segments
+/// separated by `.` (no suffixes such as `-rc.1` or `0.3.0foo`, no empty parts).
+fn parse_strict_version(s: &str) -> Option<Vec<u64>> {
+    let mut parts = Vec::new();
+    for seg in s.split('.') {
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(seg.parse::<u64>().ok()?);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
+/// Release version from a tag: strip one leading `v`/`V` and require a strict
+/// numeric dotted version (`0.3.1`; suffixes like `-rc.1` are rejected).
 pub fn release_version(tag: &str) -> Result<String> {
     let t = tag.trim();
     let t = t
         .strip_prefix('v')
         .or_else(|| t.strip_prefix('V'))
         .unwrap_or(t);
-    if t.is_empty() || parse_numeric_version(t).is_none() {
+    if t.is_empty() || parse_strict_version(t).is_none() {
         bail!("release tag '{}' has no numeric version", tag);
     }
     Ok(t.to_string())
 }
 
-/// Compare two version strings as numeric dotted tuples (like `version.rs`).
+/// Compare two strict numeric dotted version strings (like `version.rs`).
 pub fn compare_versions(a: &str, b: &str) -> Result<Ordering> {
-    let pa = parse_numeric_version(a).ok_or_else(|| anyhow!("cannot parse version '{}'", a))?;
-    let pb = parse_numeric_version(b).ok_or_else(|| anyhow!("cannot parse version '{}'", b))?;
+    let pa =
+        parse_strict_version(a.trim()).ok_or_else(|| anyhow!("cannot parse version '{}'", a))?;
+    let pb =
+        parse_strict_version(b.trim()).ok_or_else(|| anyhow!("cannot parse version '{}'", b))?;
     Ok(cmp_numeric(&pa, &pb))
 }
 
@@ -161,22 +186,26 @@ pub fn parse_sha256sums(text: &str, asset_name: &str) -> Result<String> {
     bail!("SHA256SUMS does not contain an entry for '{}'", asset_name)
 }
 
-/// Whether `--version` output reports `apkm <version>` (with a boundary after
-/// the version so `0.3.1` does not match `0.3.10`).
+/// Whether `--version` output reports `apkm <version>`, requiring a left
+/// boundary (start of text or not `[A-Za-z0-9_-]`) and a right boundary after
+/// the version (not `[A-Za-z0-9.-]`, so `0.3.1` does not match `0.3.10`).
 pub fn version_output_matches(text: &str, version: &str) -> bool {
     let needle = format!("apkm {}", version);
-    let mut rest = text;
-    while let Some(pos) = rest.find(&needle) {
-        let after = &rest[pos + needle.len()..];
-        let boundary = after
+    for (pos, _) in text.match_indices(&needle) {
+        let left_ok = text[..pos]
+            .chars()
+            .next_back()
+            .map(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(true);
+        let after = &text[pos + needle.len()..];
+        let right_ok = after
             .chars()
             .next()
             .map(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
             .unwrap_or(true);
-        if boundary {
+        if left_ok && right_ok {
             return true;
         }
-        rest = after;
     }
     false
 }
@@ -189,6 +218,14 @@ fn replace_error(target: &Path, asset_name: &str, reason: &str) -> anyhow::Error
         asset_name,
         target.display()
     )
+}
+
+fn access_ok(path: &Path, mode: libc::c_int) -> bool {
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `cpath` is a valid NUL-terminated C string for the call.
+    unsafe { libc::access(cpath.as_ptr(), mode) == 0 }
 }
 
 /// Check that the replacement target and its directory are writable. Returns a
@@ -209,12 +246,18 @@ fn writable_problem(target: &Path) -> std::result::Result<(), String> {
     if meta.permissions().readonly() {
         return Err("permission denied (target file is not writable)".to_string());
     }
+    if !access_ok(target, libc::R_OK | libc::W_OK) {
+        return Err("permission denied (target file is not readable/writable)".to_string());
+    }
     let pmeta = fs::metadata(parent)
         .map_err(|e| format!("cannot read directory {}: {}", parent.display(), e))?;
     if !pmeta.is_dir() {
         return Err(format!("parent {} is not a directory", parent.display()));
     }
     if pmeta.permissions().readonly() {
+        return Err("permission denied (target directory is not writable)".to_string());
+    }
+    if !access_ok(parent, libc::W_OK | libc::X_OK) {
         return Err("permission denied (target directory is not writable)".to_string());
     }
     Ok(())
@@ -457,11 +500,19 @@ pub fn self_update(
     current_version: &str,
     opts: SelfUpdateOpts,
 ) -> Result<u8> {
+    let current_tuple = parse_strict_version(current_version).ok_or_else(|| {
+        anyhow!(
+            "invalid current apkm version '{}' (expected numeric dotted version like 0.3.0)",
+            current_version
+        )
+    })?;
     let suffix = current_arch_suffix()?;
     ctx.ui.step("Checking for apkm updates...");
     let release = github::fetch_latest_release(ctx, SELF_REPO)?;
     let latest_version = release_version(&release.tag_name)?;
-    let ord = compare_versions(&latest_version, current_version)?;
+    let latest_tuple = parse_strict_version(&latest_version)
+        .expect("release_version validated the strict numeric version");
+    let ord = cmp_numeric(&latest_tuple, &current_tuple);
 
     if opts.check {
         match ord {
@@ -555,13 +606,30 @@ mod tests {
     fn version_and_tag_comparison() {
         assert_eq!(release_version("v0.3.1").unwrap(), "0.3.1");
         assert_eq!(release_version("0.3.0").unwrap(), "0.3.0");
-        assert!(release_version("latest").is_err());
+        for bad in [
+            "latest",
+            "v0.3.1-rc.1",
+            "v0.3.0foo",
+            "v0.3.1-stable",
+            "v1..2",
+            "v.1",
+            "0.3.1-rc.1",
+            "v",
+            "",
+        ] {
+            let err = release_version(bad).unwrap_err();
+            assert!(
+                err.to_string().contains("has no numeric version"),
+                "{bad}: {err}"
+            );
+        }
         assert_eq!(
             compare_versions("0.3.1", "0.2.2").unwrap(),
             Ordering::Greater
         );
         assert_eq!(compare_versions("0.3", "0.3.0").unwrap(), Ordering::Equal);
         assert_eq!(compare_versions("0.2.2", "0.3.0").unwrap(), Ordering::Less);
+        assert!(compare_versions("../../x", "0.3.0").is_err());
     }
 
     #[test]
@@ -607,9 +675,105 @@ mod tests {
     #[test]
     fn version_output_boundary() {
         assert!(version_output_matches("apkm 0.3.1\n", "0.3.1"));
+        assert!(version_output_matches("apkm 0.3.1", "0.3.1"));
         assert!(version_output_matches("noise\napkm 0.3.1 (abc)\n", "0.3.1"));
+        assert!(version_output_matches("noise\napkm 0.3.1", "0.3.1"));
+        // Left boundary: no alphanumeric/`_`/`-` directly before `apkm`.
+        assert!(!version_output_matches("not-apkm 0.3.1", "0.3.1"));
+        assert!(!version_output_matches("xapkm 0.3.1", "0.3.1"));
+        assert!(!version_output_matches("_apkm 0.3.1", "0.3.1"));
+        // Right boundary is preserved.
         assert!(!version_output_matches("apkm 0.3.10\n", "0.3.1"));
         assert!(!version_output_matches("apkm 0.3.2\n", "0.3.1"));
         assert!(!version_output_matches("apkm 0.3.1\n", "0.3.10"));
+    }
+
+    struct PermGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+
+    impl Drop for PermGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    struct DirGuard(PathBuf);
+
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn writable_problem_checks_access_and_permissions() {
+        let base = std::env::temp_dir().join(format!(
+            "apkm-selfupdate-writable-{}-{}",
+            std::process::id(),
+            crate::util::random_hex(4)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let _cleanup = DirGuard(base.clone());
+
+        let normal = base.join("normal");
+        fs::write(&normal, b"x").unwrap();
+        fs::set_permissions(&normal, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(target_writable(&normal));
+
+        let non_root = unsafe { libc::geteuid() } != 0;
+
+        let ro_file = base.join("ro-file");
+        fs::write(&ro_file, b"x").unwrap();
+        fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o444)).unwrap();
+        let _restore_file = PermGuard {
+            path: ro_file.clone(),
+            mode: 0o644,
+        };
+        if non_root {
+            assert!(!target_writable(&ro_file));
+        }
+
+        let ro_dir = base.join("ro-dir");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let nested = ro_dir.join("apkm");
+        fs::write(&nested, b"x").unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore_dir = PermGuard {
+            path: ro_dir.clone(),
+            mode: 0o755,
+        };
+        if non_root {
+            assert!(!target_writable(&nested));
+        }
+    }
+
+    #[test]
+    fn invalid_current_version_fails_before_fetch() {
+        let base = std::env::temp_dir().join(format!(
+            "apkm-selfupdate-ctx-{}-{}",
+            std::process::id(),
+            crate::util::random_hex(4)
+        ));
+        let _cleanup = DirGuard(base.clone());
+        let env = crate::context::Env::for_test(
+            base.join("home"),
+            base.join("data"),
+            base.join("config.json"),
+        );
+        let (ui, _) = crate::ui::Ui::for_test(crate::ui::UiOpts::plain());
+        let mut ctx = Ctx::new(env, crate::config::Config::default(), ui);
+        let err = self_update(
+            &mut ctx,
+            Path::new("/nonexistent/apkm-target"),
+            "../../x",
+            SelfUpdateOpts::default(),
+        )
+        .unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("invalid current apkm version"), "{msg}");
+        assert!(!ctx.env.log_path().exists(), "no side effects before fetch");
     }
 }

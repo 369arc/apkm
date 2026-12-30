@@ -334,11 +334,12 @@ Before installing over an existing app, apkm backs up the installed base APK and
 
 - **Asset selection**: the release asset name must match `apkm-*-<arch-suffix>`, where `aarch64` maps to `aarch64-linux-android` (`x86_64` is mapped for desktop/test hosts); `SHA256SUMS` is never selected. If no asset matches, the error lists the release's assets.
 - **Version decision**: the release tag is stripped of a leading `v` and compared as a numeric dotted tuple with the compiled version. A newer release installs; an equal version prints `apkm <version> is up to date` and does nothing; an older release prints `installed apkm <version> is newer than the latest release <tag>; nothing to do`. `--force` replaces the binary even when versions are equal (or downgrades to an older release, with a warning). `--check` only fetches the release and prints the status (`apkm 0.3.0 → 0.3.1 available (...)` / up to date), downloading and changing nothing.
+- **Tag format and exit codes**: release tags must be a strict numeric dotted version (`vX.Y.Z` or `X.Y.Z`; suffixes such as `-rc.1`, `-stable` or `0.3.0foo`, and empty segments like `1..2`, are rejected as invalid). The compiled current version is validated with the same strict parser before any network request. `--check` exits `0` when it obtained a status (update available, up to date, or installed newer than latest); it exits `1` when the check could not be completed (GitHub API/404/rate-limit error, invalid tag, or no asset for the device architecture).
 - **Download and verification**: the binary is downloaded into the cache tmp directory through the regular `http::download` path (GitHub host allowlist, redirect-hop validation, progress UI). `sha256:<hex>` from the GitHub release metadata is checked strictly (size also checked when the release reports it). If the release has no sha256 digest (or an unsupported digest algorithm), apkm downloads the release's `SHA256SUMS` asset and matches the line for the selected binary; if neither is available or the digest differs, the update is refused.
 - **Pre-replace sanity**: the downloaded binary is chmod 755 and run with `--version`; its output must contain `apkm <release-version>`. A wrong version, non-zero exit or failed spawn aborts without touching the target.
 - **Backup and atomic replace**: the current binary is copied to `<data>/backups/self/apkm-<current-version>` (mode 755), then the new binary is copied to `.<name>.new.<pid>` in the same directory as the target, chmod 755, and moved over the target with `fs::rename` (atomic on the same filesystem). The backup is only created after verification succeeds. If the target file or directory is not writable, the error says `cannot replace <path>: permission denied ...; update manually by copying <asset> to <path>` and nothing is changed.
 - **Output**: plain/non-TTY output is stable; `-q` keeps only errors and the final `Updated apkm <old> → <new>` plus the backup path. No prompt is shown, so `--yes` is accepted but not required.
-- **Limitations**: there is no signature/GPG verification of the release binary — trust is GitHub release integrity plus the `sha256` digest or `SHA256SUMS` asset; the command only replaces the single binary (it needs write access to the directory containing the running `apkm`, normally `$PREFIX/bin`, and works as a normal Termux uid without root or a backend). The first update from v0.2.2 (or older) to v0.3.0 must be done manually because those versions do not have `self-update` yet. For hermetic tests only, the `APKM_SELF_EXE` environment variable overrides the target path; it is not meant for normal use.
+- **Limitations**: there is no signature/GPG verification of the release binary — trust is GitHub release integrity plus the `sha256` digest or `SHA256SUMS` asset; the command only replaces the single binary (it needs write access to the directory containing the running `apkm`, normally `$PREFIX/bin`, and works as a normal Termux uid without root or a backend). The first update from v0.2.2 (or older) to v0.3.0 must be done manually because those versions do not have `self-update` yet. In debug builds only (hermetic tests), the `APKM_SELF_EXE` environment variable overrides the target path; release builds ignore it and always use the running binary.
 
 ## Security model
 
@@ -508,7 +509,7 @@ Data directory: `$APKM_HOME`, else `$XDG_DATA_HOME/apkm`, else `~/.local/share/a
 - `run/` — transient backend scripts; `logs/apkm.log` — log (tokens redacted);
 - `lock` — `flock` file for mutating commands.
 
-Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CONFIG`, `APKM_BACKEND` (`auto|ghostlock|su|shizuku|mock`), `APKM_AAPT2`, `APKM_CURL`, `APKM_GITHUB_API`, `APKM_GITLAB_API`, `APKM_GITLAB_HOST`, `APKM_NO_BACKOFF` (`APKM_BACKOFF=0` alias), `NO_COLOR`, `TERM=dumb`.
+Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CONFIG`, `APKM_BACKEND` (`auto|ghostlock|su|shizuku|mock`), `APKM_AAPT2`, `APKM_CURL`, `APKM_GITHUB_API`, `APKM_GITLAB_API`, `APKM_GITLAB_HOST`, `APKM_NO_BACKOFF` (`APKM_BACKOFF=0` alias), `APKM_SELF_EXE` (debug/test builds only; release ignores it), `NO_COLOR`, `TERM=dumb`.
 
 ## UX
 
@@ -521,7 +522,7 @@ Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CON
 ## Testing / Development
 
 ```sh
-cargo test --locked                         # 258 tests: 161 unit + 97 integration, hermetic
+cargo test --locked                         # 260 tests: 163 unit + 97 integration, hermetic
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ./scripts/build-android.sh                  # release build for aarch64-linux-android (NDK r29, --locked)
