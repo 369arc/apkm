@@ -97,7 +97,7 @@ fn is_etxtbsy(err: &std::io::Error) -> bool {
     err.raw_os_error() == Some(libc::ETXTBSY)
 }
 
-fn spawn_retrying(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+pub(crate) fn spawn_retrying(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     let mut attempt = 1;
     loop {
         match cmd.spawn() {

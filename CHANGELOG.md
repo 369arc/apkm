@@ -27,7 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unsupported ABI: …`, including combinations like
   `debug build (unsupported ABI: x86_64)`) in auto-selection, `--asset` and URL
   hint warnings, with a hint that debug builds are never auto-selected and
-  upstream builds may use a different signing key. Test suite now 229 tests.
+  upstream builds may use a different signing key.
+- Download `curl` spawns now use the same narrow ETXTBSY retry as
+  `proc::run` (5 attempts, 15 ms apart), fixing the rare `Text file busy`
+  CI flake during download tests. Test suite now 229 tests.
 
 ## [0.2.0] - 2026-12-30
 

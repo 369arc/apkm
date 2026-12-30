@@ -618,13 +618,12 @@ pub fn download(
     let total_hint = total_hint.filter(|t| *t > 0);
     ui.download_begin(app_label, tag, total_hint);
 
-    let mut child = match Command::new(&argv[0])
-        .args(&argv[1..])
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    let mut child = match proc::spawn_retrying(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             ui.download_abort(0, total_hint);
