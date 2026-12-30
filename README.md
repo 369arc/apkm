@@ -38,10 +38,10 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ```sh
 pkg install aapt2 curl
-# download apkm-v0.2.0-aarch64-linux-android and SHA256SUMS from the release page, then:
+# download apkm-v0.2.1-aarch64-linux-android and SHA256SUMS from the release page, then:
 sha256sum -c SHA256SUMS      # if SHA256SUMS is in the current directory next to the binary
-chmod +x apkm-v0.2.0-aarch64-linux-android
-mv apkm-v0.2.0-aarch64-linux-android "$PREFIX/bin/apkm"
+chmod +x apkm-v0.2.1-aarch64-linux-android
+mv apkm-v0.2.1-aarch64-linux-android "$PREFIX/bin/apkm"
 apkm --version
 ```
 
@@ -503,7 +503,7 @@ Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CON
 ## Testing / Development
 
 ```sh
-cargo test --locked                         # 221 tests: 150 unit + 71 integration, hermetic
+cargo test --locked                         # 223 tests: 151 unit + 72 integration, hermetic
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ./scripts/build-android.sh                  # release build for aarch64-linux-android (NDK r29, --locked)
@@ -526,7 +526,7 @@ tests/               CLI integration tests with hermetic fakes (cli_*.rs, common
 
 ## Verified on a real device
 
-Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish in v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes. Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, interactive prompts, and the v0.2.0 `add` / local-catalog / `remove` / `uninstall` flows (covered by hermetic tests/fakes).
+Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish in v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes. Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, interactive prompts, and the v0.2.x `add` / local-catalog / `remove` / `uninstall` flows (covered by hermetic tests/fakes).
 
 ## Limitations & caveats
 

@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-30
+
+### Fixed
+
+- Asset glob derivation for single-number version tokens: names such as
+  `clock-10-foss-release.apk` and `messages-27-foss-release.apk` now produce
+  `clock-*-foss-release.apk` / `messages-*-foss-release.apk` (1–8 digit tokens
+  bounded by `[._-]`/string edges; digits inside ABI/alphanumeric tokens like
+  `x86_64`, `arm64`, `v8a`, `g990b`, or bracketed `[1]` stay literal).
+  Previously the exact file name was saved and the next release was not found
+  by `update`. Test suite now 223 tests.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

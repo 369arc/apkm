@@ -279,11 +279,7 @@ const ABI_ALIASES: &[(&str, &str)] = &[
     ("x86", "x86"),
 ];
 
-/// All canonical ABI tokens found in an asset file name (unique, in order of
-/// appearance). Matching is case-insensitive and requires non-alphanumeric
-/// boundaries; overlapping shorter aliases (for example `x86` inside
-/// `x86_64`) are ignored in favour of the longest match.
-pub fn abi_tokens_in_name(name: &str) -> Vec<&'static str> {
+fn abi_matches(name: &str) -> Vec<(usize, usize, &'static str)> {
     let lower = name.to_ascii_lowercase();
     let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
     for (alias, canonical) in ABI_ALIASES {
@@ -303,16 +299,28 @@ pub fn abi_tokens_in_name(name: &str) -> Vec<&'static str> {
         }
     }
     found.sort_by(|a, b| a.0.cmp(&b.0).then((b.1 - b.0).cmp(&(a.1 - a.0))));
-    let mut out: Vec<&'static str> = Vec::new();
+    let mut out: Vec<(usize, usize, &'static str)> = Vec::new();
     let mut last_end = 0usize;
     for (start, end, canonical) in found {
         if start < last_end {
             continue;
         }
+        out.push((start, end, canonical));
+        last_end = end;
+    }
+    out
+}
+
+/// All canonical ABI tokens found in an asset file name (unique, in order of
+/// appearance). Matching is case-insensitive and requires non-alphanumeric
+/// boundaries; overlapping shorter aliases (for example `x86` inside
+/// `x86_64`) are ignored in favour of the longest match.
+pub fn abi_tokens_in_name(name: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for (_, _, canonical) in abi_matches(name) {
         if !out.contains(&canonical) {
             out.push(canonical);
         }
-        last_end = end;
     }
     out
 }
@@ -320,6 +328,19 @@ pub fn abi_tokens_in_name(name: &str) -> Vec<&'static str> {
 /// Canonical ABI token found in an asset file name, if any (first token).
 pub fn abi_in_asset_name(name: &str) -> Option<&'static str> {
     abi_tokens_in_name(name).into_iter().next()
+}
+
+/// Replace ABI token spans with `#` (same byte offsets, not a version-token
+/// separator) so version-token scanners never treat `x86_64`/`arm64` as a
+/// version.
+fn masked_abi_tokens(name: &str) -> String {
+    let mut bytes = name.as_bytes().to_vec();
+    for (start, end, _) in abi_matches(name) {
+        for b in &mut bytes[start..end] {
+            *b = b'#';
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| name.to_string())
 }
 
 fn name_has_token(lower: &str, token: &str) -> bool {
@@ -427,11 +448,15 @@ pub fn apk_candidates(assets: &[AssetInfo], device_abis: &[String]) -> Vec<Asset
 fn version_token_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        // Version-like token: `v?1.2.3`, including numeric suffixes such as
-        // `.r1086.2650830c`; trailing suffix segments without a digit (like
-        // `-release` or `.apk`) are deliberately not swallowed.
+        // Multi-part version-like token: `v?1.2.3`, including numeric suffixes
+        // such as `.r1086.2650830c`; trailing suffix segments without a digit
+        // (like `-release` or `.apk`) are deliberately not swallowed.
         Regex::new(r"(?i)v?[0-9]+(?:[._-][0-9]+)+(?:[._-][0-9A-Za-z]*[0-9][0-9A-Za-z]*)*").unwrap()
     })
+}
+
+fn is_version_separator(b: u8) -> bool {
+    matches!(b, b'.' | b'_' | b'-')
 }
 
 /// Escape fnmatch metacharacters (`\`, `*`, `?`, `[`, `]`) so a literal
@@ -447,38 +472,124 @@ pub fn escape_fnmatch_literal(s: &str) -> String {
     out
 }
 
-fn derive_asset_glob_inner(file_name: &str) -> (String, bool) {
-    let exact = escape_fnmatch_literal(file_name);
-    let Some(m) = version_token_regex().find(file_name) else {
-        return (exact, false);
-    };
-    let prefix = &file_name[..m.start()];
-    let suffix = &file_name[m.end()..];
-    if !prefix.chars().any(|c| c.is_ascii_alphanumeric()) {
-        // Too broad (for example `*.apk` from `1.2.3.apk`): reject it.
-        return (exact, true);
+/// Find the first multi-part version token that starts at a separator/start
+/// boundary and does not overlap an ABI token (`x86_64`, `arm64`, ...).
+fn multi_version_match(file_name: &str) -> Option<(usize, usize)> {
+    let masked = masked_abi_tokens(file_name);
+    let bytes = masked.as_bytes();
+    let mut offset = 0usize;
+    while offset < masked.len() {
+        let m = version_token_regex().find(&masked[offset..])?;
+        let start = offset + m.start();
+        let end = offset + m.end();
+        let before_ok = start == 0 || is_version_separator(bytes[start - 1]);
+        if before_ok {
+            return Some((start, end));
+        }
+        let mut next = start + 1;
+        while next < masked.len() && !masked.is_char_boundary(next) {
+            next += 1;
+        }
+        offset = next;
     }
-    (
-        format!(
-            "{}*{}",
-            escape_fnmatch_literal(prefix),
-            escape_fnmatch_literal(suffix)
-        ),
-        false,
-    )
+    None
 }
 
-fn raw_derived_glob(file_name: &str) -> Option<String> {
-    version_token_regex()
-        .find(file_name)
-        .map(|m| format!("{}*{}", &file_name[..m.start()], &file_name[m.end()..]))
+/// Spans of standalone single-number version tokens (`v?\d+`, 1-8 digits)
+/// bounded by start/end or `[._-]` characters. ABI tokens are masked first so
+/// digits inside `x86_64`/`arm64` are never touched.
+fn single_number_spans(file_name: &str) -> Vec<(usize, usize)> {
+    let masked = masked_abi_tokens(file_name);
+    let b = masked.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let prev_ok = i == 0 || is_version_separator(b[i - 1]);
+        if !prev_ok {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        if (b[j] == b'v' || b[j] == b'V') && j + 1 < b.len() && b[j + 1].is_ascii_digit() {
+            j += 1;
+        }
+        let digits_start = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        let ndigits = j - digits_start;
+        if (1..=8).contains(&ndigits) {
+            let after_ok = j == b.len() || is_version_separator(b[j]);
+            if after_ok {
+                out.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        if ndigits > 0 {
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+struct GlobDerivation {
+    result: String,
+    raw: Option<String>,
+    too_broad: bool,
+}
+
+fn derive_asset_glob_details(file_name: &str) -> GlobDerivation {
+    let spans: Vec<(usize, usize)> = match multi_version_match(file_name) {
+        Some(m) => vec![m],
+        None => single_number_spans(file_name),
+    };
+    if spans.is_empty() {
+        return GlobDerivation {
+            result: escape_fnmatch_literal(file_name),
+            raw: None,
+            too_broad: false,
+        };
+    }
+    let too_broad = !file_name[..spans[0].0]
+        .chars()
+        .any(|c| c.is_ascii_alphanumeric());
+    let mut raw = String::new();
+    let mut result = String::new();
+    let mut last = 0usize;
+    for (start, end) in &spans {
+        let literal = &file_name[last..*start];
+        raw.push_str(literal);
+        raw.push('*');
+        result.push_str(&escape_fnmatch_literal(literal));
+        result.push('*');
+        last = *end;
+    }
+    let tail = &file_name[last..];
+    raw.push_str(tail);
+    result.push_str(&escape_fnmatch_literal(tail));
+    if too_broad {
+        GlobDerivation {
+            result: escape_fnmatch_literal(file_name),
+            raw: Some(raw),
+            too_broad: true,
+        }
+    } else {
+        GlobDerivation {
+            result,
+            raw: Some(raw),
+            too_broad: false,
+        }
+    }
 }
 
 /// Derive a release asset glob from the selected file name by replacing the
-/// version-like token with `*` (exact escaped name when there is no version
+/// version-like token(s) with `*` (exact escaped name when there is no version
 /// token or when the derived glob would be too broad).
 pub fn derive_asset_glob(file_name: &str) -> String {
-    derive_asset_glob_inner(file_name).0
+    derive_asset_glob_details(file_name).result
 }
 
 /// Derive the glob and verify it matches the selected asset and exactly one
@@ -486,15 +597,16 @@ pub fn derive_asset_glob(file_name: &str) -> String {
 /// broad), fall back to the escaped exact file name and return a warning.
 pub fn resolve_asset_glob(file_name: &str, release_names: &[String]) -> (String, Option<String>) {
     let explicit = escape_fnmatch_literal(file_name);
-    let (glob, too_broad) = derive_asset_glob_inner(file_name);
-    if too_broad {
-        let raw = raw_derived_glob(file_name).unwrap_or_else(|| file_name.to_string());
+    let details = derive_asset_glob_details(file_name);
+    if details.too_broad {
+        let raw = details.raw.unwrap_or_else(|| file_name.to_string());
         let warn = format!(
             "derived asset glob '{}' is too broad (no literal prefix before '*'); using exact file name '{}'",
             raw, file_name
         );
         return (explicit, Some(warn));
     }
+    let glob = details.result;
     let selected_matches = catalog::fnmatch(&glob, file_name);
     let count = release_names
         .iter()
@@ -503,15 +615,14 @@ pub fn resolve_asset_glob(file_name: &str, release_names: &[String]) -> (String,
     if selected_matches && count == 1 {
         return (glob, None);
     }
+    let raw = details.raw.unwrap_or_else(|| glob.clone());
     if count > 1 {
-        let raw = raw_derived_glob(file_name).unwrap_or_else(|| glob.clone());
         let warn = format!(
             "derived asset glob '{}' matches {} assets in this release; using exact file name '{}' (use --asset to choose a pattern)",
             raw, count, file_name
         );
         return (explicit, Some(warn));
     }
-    let raw = raw_derived_glob(file_name).unwrap_or_else(|| glob.clone());
     let warn = format!(
         "derived asset glob '{}' does not uniquely match the selected asset; using exact file name '{}'",
         raw, file_name
@@ -770,7 +881,7 @@ mod tests {
             "AuroraStore-*.apk"
         );
         assert_eq!(derive_asset_glob("app-universal.apk"), "app-universal.apk");
-        assert_eq!(derive_asset_glob("app-2.apk"), "app-2.apk");
+        assert_eq!(derive_asset_glob("app-2.apk"), "app-*.apk");
         // Too broad: no alphanumeric literal before `*` -> exact name.
         assert_eq!(derive_asset_glob("1.2.3.apk"), "1.2.3.apk");
         assert_eq!(derive_asset_glob("-1.2.3.apk"), "-1.2.3.apk");
@@ -780,6 +891,49 @@ mod tests {
             "weird\\[1\\]-*.apk"
         );
         assert_eq!(derive_asset_glob("weird[1].apk"), "weird\\[1\\].apk");
+        assert_eq!(derive_asset_glob("*-release.apk"), "\\*-release.apk");
+    }
+
+    #[test]
+    fn asset_glob_single_number_version_tokens() {
+        assert_eq!(
+            derive_asset_glob("clock-10-foss-release.apk"),
+            "clock-*-foss-release.apk"
+        );
+        assert_eq!(
+            derive_asset_glob("messages-27-foss-release.apk"),
+            "messages-*-foss-release.apk"
+        );
+        assert_eq!(derive_asset_glob("app-release-10.apk"), "app-release-*.apk");
+        assert_eq!(derive_asset_glob("app-v10-arm64.apk"), "app-*-arm64.apk");
+        assert_eq!(
+            derive_asset_glob("app-x86_64-1.0.7.apk"),
+            "app-x86_64-*.apk"
+        );
+        assert_eq!(derive_asset_glob("foo-1-bar-2.apk"), "foo-*-bar-*.apk");
+        // Not version tokens: ABI/alphanumeric/bracketed digits stay literal.
+        assert_eq!(derive_asset_glob("app-arm64-v8a.apk"), "app-arm64-v8a.apk");
+        assert_eq!(derive_asset_glob("sm-g990b.apk"), "sm-g990b.apk");
+        assert_eq!(derive_asset_glob("weird[1].apk"), "weird\\[1\\].apk");
+        // 1-8 digits only.
+        assert_eq!(derive_asset_glob("app-12345678.apk"), "app-*.apk");
+        assert_eq!(derive_asset_glob("app-123456789.apk"), "app-123456789.apk");
+
+        let (glob, warn) = resolve_asset_glob(
+            "clock-10-foss-release.apk",
+            &["clock-10-foss-release.apk".to_string()],
+        );
+        assert_eq!(glob, "clock-*-foss-release.apk");
+        assert!(warn.is_none(), "{warn:?}");
+        let (glob, warn) = resolve_asset_glob(
+            "clock-10-foss-release.apk",
+            &[
+                "clock-10-foss-release.apk".to_string(),
+                "clock-11-foss-release.apk".to_string(),
+            ],
+        );
+        assert_eq!(glob, "clock-10-foss-release.apk");
+        assert!(warn.unwrap().contains("matches 2 assets"));
     }
 
     #[test]

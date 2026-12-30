@@ -226,7 +226,7 @@ fn doctor_on_fakes_and_failure_modes() {
         TestEnv::stderr(&out)
     );
     let s = TestEnv::stdout(&out);
-    assert!(s.contains("[PASS] version: apkm 0.2.0"), "{s}");
+    assert!(s.contains("[PASS] version: apkm 0.2.1"), "{s}");
     assert!(s.contains("[PASS] aapt2: "), "{s}");
     assert!(
         s.contains("Android Asset Packaging Tool (aapt) 2.19-fake"),
@@ -335,7 +335,7 @@ fn quiet_version_usage_and_no_color() {
     let out = env.run(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(
-        TestEnv::stdout(&out).starts_with("apkm 0.2.0"),
+        TestEnv::stdout(&out).starts_with("apkm 0.2.1"),
         "{}",
         TestEnv::stdout(&out)
     );

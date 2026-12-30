@@ -1518,3 +1518,57 @@ fn add_corrupt_available_fails_before_local_or_release_cache_writes() {
     assert_eq!(fs::read(&local_path).unwrap(), local_before);
     assert_eq!(fs::read(&cache_path).unwrap(), cache_before);
 }
+
+#[test]
+fn add_single_number_version_token_derives_clock_glob() {
+    let env = TestEnv::new();
+    let name = "clock-10-foss-release.apk";
+    let (apk, sha, cert) = apk_fixture(
+        &env,
+        name,
+        "org.fossify.clock",
+        10,
+        "1.6.0",
+        "Clock",
+        0xD1,
+        &["arm64-v8a"],
+        24,
+    );
+    let url = gh_url("FossifyOrg/Clock", "1.6.0", name);
+    env.write_latest(
+        "FossifyOrg/Clock",
+        "1.6.0",
+        &[(
+            name,
+            apk.len() as u64,
+            &url,
+            Some(&format!("sha256:{}", sha)),
+        )],
+        None,
+    );
+    let out = env.run(&["add", "FossifyOrg/Clock", "-y"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        TestEnv::stdout(&out),
+        TestEnv::stderr(&out)
+    );
+    let s = TestEnv::stdout(&out);
+    assert!(
+        s.contains("Asset:     clock-*-foss-release.apk (selected clock-10-foss-release.apk)"),
+        "{s}"
+    );
+    let local = env.read_local_catalog();
+    assert_eq!(local["apps"][0]["id"], "clock");
+    assert_eq!(
+        local["apps"][0]["asset"],
+        json!(["clock-*-foss-release.apk"])
+    );
+    assert_eq!(local["apps"][0]["cert_sha256"], cert);
+    let av = env.read_available();
+    assert_eq!(
+        av["apps"]["clock"]["selected"][0]["name"],
+        "clock-10-foss-release.apk"
+    );
+}
