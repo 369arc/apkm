@@ -13,7 +13,8 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ## Features
 
-- **Commands**: `add`, `update`, `check`, `list`, `info`, `upgrade`, `install`, `remove`, `uninstall`, `rollback`, `repo add/list/remove`, `doctor`.
+- **Commands**: `add`, `update`, `check`, `list`, `info`, `upgrade`, `install`, `remove`, `uninstall`, `rollback`, `repo add/list/remove`, `doctor`, `self-update`.
+- **Self-update (`apkm self-update`)**: downloads the latest `369arc/apkm` GitHub release binary for the device architecture, verifies it (release `sha256:` digest or the `SHA256SUMS` asset, plus `--version`), backs up the current binary to `backups/self/`, and atomically replaces it without root or an install backend.
 - **Two release providers**: GitHub Releases (`releases/latest` with 404 fallback to the releases list) and GitLab Releases (API v4, `assets.links` and markdown `/uploads/...` attachments rewritten to the project upload URL).
 - **Easy onboarding (`apkm add`)**: give an `owner/repo`, a GitHub/GitLab URL or a release-asset URL; apkm finds the release, picks an APK for the device (ABI filtering/ranking or interactive choice), downloads and verifies it, extracts package/versionCode/certificate, compares with the installed app and saves a complete entry (with certificate pin) to the local catalog. `apkm remove` is the reverse flow.
 - **Local catalog + external catalogs**: apps added with `apkm add` live in `local-catalog.json`. The built-in catalog ships empty; full catalogs can be added as local files, `file://` URLs or `https://` URLs with `apkm repo add`. A sample external catalog is in `catalog/example.json`.
@@ -38,10 +39,10 @@ It is a single small Rust binary (no Python, no TLS crates — it shells out to 
 
 ```sh
 pkg install aapt2 curl
-# download apkm-v0.2.2-aarch64-linux-android and SHA256SUMS from the release page, then:
+# download apkm-v0.3.0-aarch64-linux-android and SHA256SUMS from the release page, then:
 sha256sum -c SHA256SUMS      # if SHA256SUMS is in the current directory next to the binary
-chmod +x apkm-v0.2.2-aarch64-linux-android
-mv apkm-v0.2.2-aarch64-linux-android "$PREFIX/bin/apkm"
+chmod +x apkm-v0.3.0-aarch64-linux-android
+mv apkm-v0.3.0-aarch64-linux-android "$PREFIX/bin/apkm"
 apkm --version
 ```
 
@@ -300,7 +301,8 @@ catalogs or state pins.
 | `apkm uninstall APP [--keep-data \| --delete-data] [-y]` | Uninstall an installed app only (catalog id/package, or raw package name in TTY/with `-y`); default keep data; leaves catalogs and state pins untouched. |
 | `apkm rollback APP` | Reinstall an APK from `backups/` (certificate must match the pin, installs with `-r -d`). Flag: `--to VERSIONCODE`. |
 | `apkm repo add NAME URL\|PATH` | Add or refresh an external catalog (`https://`, `file://` or a local path). `repo list` shows `builtin`, `local` (user) and configured repositories; `repo remove NAME` removes an external one (`builtin` cannot be removed; `local` cannot be added, and `repo remove local` removes only a legacy config entry named `local` — see Catalog). |
-| `apkm doctor` | PASS/FAIL checks: version, aapt2, device SDK/ABIs, `pm` queries, rish+dex, ghostlock/su/shizuku probes, selected backend, GitHub token/rate limit, catalog. Exit 1 on critical failures. |
+| `apkm doctor` | PASS/FAIL checks: version, self-update target writability, aapt2, device SDK/ABIs, `pm` queries, rish+dex, ghostlock/su/shizuku probes, selected backend, GitHub token/rate limit, catalog. Exit 1 on critical failures. |
+| `apkm self-update [--check] [--force]` | Replace the running `apkm` binary with the latest stable `369arc/apkm` GitHub release (no root/backend needed). `--check` only reports whether an update is available; `--force` reinstalls the latest even when its version equals/older than the running one. See [Self-update](#self-update). |
 
 `APP` is a catalog `id` or a package name. Statuses: `upgrade`, `current`, `unknown`, `not-installed`, `error`.
 
@@ -326,6 +328,18 @@ Because of this, a release with a higher versionName but lower versionCode is re
 
 Before installing over an existing app, apkm backs up the installed base APK and splits to `backups/<pkg>/<versionCode>/` with a `meta.json` (backup failures are reported as visible `✗ backup failed (continuing): ...` lines but do not abort the install). After the backend reports success, apkm polls `pm list packages --show-versioncode` (up to 3 attempts, 0.5 s apart) and only records `state.json` if the installed versionCode matches the downloaded one. A failure on one app does not stop the remaining apps; the command exits 1 and prints `Failed: N` with reasons if anything failed, otherwise `Complete!`.
 
+## Self-update
+
+`apkm self-update` updates the apkm binary itself from the latest stable GitHub release of `369arc/apkm` (via the same GitHub API client, including `APKM_GITHUB_API` for tests):
+
+- **Asset selection**: the release asset name must match `apkm-*-<arch-suffix>`, where `aarch64` maps to `aarch64-linux-android` (`x86_64` is mapped for desktop/test hosts); `SHA256SUMS` is never selected. If no asset matches, the error lists the release's assets.
+- **Version decision**: the release tag is stripped of a leading `v` and compared as a numeric dotted tuple with the compiled version. A newer release installs; an equal version prints `apkm <version> is up to date` and does nothing; an older release prints `installed apkm <version> is newer than the latest release <tag>; nothing to do`. `--force` replaces the binary even when versions are equal (or downgrades to an older release, with a warning). `--check` only fetches the release and prints the status (`apkm 0.3.0 → 0.3.1 available (...)` / up to date), downloading and changing nothing.
+- **Download and verification**: the binary is downloaded into the cache tmp directory through the regular `http::download` path (GitHub host allowlist, redirect-hop validation, progress UI). `sha256:<hex>` from the GitHub release metadata is checked strictly (size also checked when the release reports it). If the release has no sha256 digest (or an unsupported digest algorithm), apkm downloads the release's `SHA256SUMS` asset and matches the line for the selected binary; if neither is available or the digest differs, the update is refused.
+- **Pre-replace sanity**: the downloaded binary is chmod 755 and run with `--version`; its output must contain `apkm <release-version>`. A wrong version, non-zero exit or failed spawn aborts without touching the target.
+- **Backup and atomic replace**: the current binary is copied to `<data>/backups/self/apkm-<current-version>` (mode 755), then the new binary is copied to `.<name>.new.<pid>` in the same directory as the target, chmod 755, and moved over the target with `fs::rename` (atomic on the same filesystem). The backup is only created after verification succeeds. If the target file or directory is not writable, the error says `cannot replace <path>: permission denied ...; update manually by copying <asset> to <path>` and nothing is changed.
+- **Output**: plain/non-TTY output is stable; `-q` keeps only errors and the final `Updated apkm <old> → <new>` plus the backup path. No prompt is shown, so `--yes` is accepted but not required.
+- **Limitations**: there is no signature/GPG verification of the release binary — trust is GitHub release integrity plus the `sha256` digest or `SHA256SUMS` asset; the command only replaces the single binary (it needs write access to the directory containing the running `apkm`, normally `$PREFIX/bin`, and works as a normal Termux uid without root or a backend). The first update from v0.2.2 (or older) to v0.3.0 must be done manually because those versions do not have `self-update` yet. For hermetic tests only, the `APKM_SELF_EXE` environment variable overrides the target path; it is not meant for normal use.
+
 ## Security model
 
 - **Digest / size**: when a release asset carries `sha256:<64 hex>` (GitHub API), it must match the downloaded file (case-insensitive hex; a malformed `sha256:` value or a mismatch is a hard error). If no digest is provided, apkm prints `size ... (no digest in release metadata)` and checks size only if the release reports one. GitLab assets have no size or digest; integrity relies on the pinned certificate, package/versionCode checks and Android's own signature verification at install time. Unknown digest algorithms produce a visible `✗ unsupported digest ...` warning and a size check when size is known.
@@ -334,6 +348,7 @@ Before installing over an existing app, apkm backs up the installed base APK and
 - **API requests with tokens** (`Authorization: Bearer` for GitHub, `PRIVATE-TOKEN` for GitLab) never follow redirects: curl runs without `-L` (plus `--proto-redir =https` as defense in depth), and any 3xx response (except 304) is an error naming only the status and target host. Tokens are passed via curl stdin config (`-K -`), never in argv, and are redacted from logs and error messages.
 - **Downloads**: the starting URL must be `https` with the exact provider host (`github.com` or `gitlab_host`), no userinfo, default port only. Redirects (`-L --proto-redir =https --max-redirs 5`) are validated hop-by-hop from curl's header dump before the file is accepted; the allowlist is exact (no wildcards): GitHub `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`; GitLab only `gitlab_host`. Relative and protocol-relative `Location` values are resolved against the previous URL. Every redirect block is checked, including chains preceded by `1xx` informational blocks or proxy `200 Connection established` blocks; informational and proxy blocks neither end validation nor change the current URL. A disallowed hop removes the temporary file, aborts the progress UI and returns an error naming the host (never the full URL/query).
 - **Repositories**: `apkm repo add` accepts `https://` URLs, `file://` URLs or local paths (plain `http` is rejected), and repository names must be lowercase slugs `[a-z0-9][a-z0-9_-]*`. External catalogs are trusted as authored — they choose repositories, asset globs, version regexes and certificate pins.
+- **Self-update**: the downloaded apkm binary is verified against the release `sha256:` digest (or the release's `SHA256SUMS` asset) and its `--version` output before atomic replacement; there is no signing key or GPG signature on apkm releases.
 - **Hostnames**: `gitlab_host` and `APKM_GITLAB_HOST` are validated as bare DNS hostnames (no scheme, port, path, userinfo or whitespace); an invalid `APKM_GITLAB_HOST` is a hard error before any network request. The only plain-http exception is a loopback API base for local tests (`APKM_GITHUB_API`/`APKM_GITLAB_API`).
 
 ## Catalog
@@ -506,7 +521,7 @@ Environment: `GITHUB_TOKEN` / `GH_TOKEN`, `GITLAB_TOKEN`, `APKM_HOME`, `APKM_CON
 ## Testing / Development
 
 ```sh
-cargo test --locked                         # 240 tests: 157 unit + 83 integration, hermetic
+cargo test --locked                         # 258 tests: 161 unit + 97 integration, hermetic
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ./scripts/build-android.sh                  # release build for aarch64-linux-android (NDK r29, --locked)
@@ -534,6 +549,7 @@ Tested on a real arm64 Android 16 (SDK 36) device with Termux and Shizuku/rish:
 - v0.1.0: `doctor`, `update` (GitHub + GitLab with ETag/304), `check`/`list`/`info`, `upgrade --dry-run`, `install --reinstall` and `upgrade` (including backup and post-install verification), real downloads through the GitHub redirect chain, and TTY/plain output modes.
 - v0.2.0/v0.2.1 (30.12): `add` (including single-number version globs such as `clock-10-foss-release.apk` and clear skipped-asset errors), the local catalog, and `remove`/`uninstall` including the interactive data-handling menu and `--keep-data`/`--delete-data`/`-y`/non-TTY defaults.
 - v0.2.2 (30.12): `doctor` and `check` on a populated local catalog; stale state-pin reconciliation is covered by hermetic install/rollback tests.
+- v0.3.0 (30.12): `self-update` (update, `--check`, `--force`, digest/SHA256SUMS verification, version sanity, backup, atomic replace, permission errors) is covered by hermetic tests; live `apkm self-update --check` reports the installed 0.3.0 as newer than the latest published release until v0.3.0 is published.
 
 Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets and `.apks`/`.xapk` archives, `rollback`, and the interactive asset-selection menu with multiple candidates (covered by hermetic tests/fakes).
 
@@ -549,6 +565,7 @@ Not verified live yet: `su` backend, Shizuku-only staging, multi-APK split sets 
 - `--allow-downgrade` and `rollback` do not migrate app data; data may be incompatible after a downgrade.
 - External catalogs are trusted as authored and are not validated beyond schema/slug/glob checks.
 - `.apks` bundles are handled on a best-effort basis (ABI splits filtered by name); complex bundles with multiple standalone variants may need an explicit catalog glob.
+- `apkm self-update` replaces only the binary and needs write access to its directory (normally `$PREFIX/bin`); it has no signature verification (trusts GitHub release + `sha256` digest/`SHA256SUMS`) and the first upgrade from v0.2.2 or older to v0.3.0 must be done manually.
 - `apkm add` does not discover apps by package name or search GitHub/GitLab; give a repository (`owner/repo` or URL) or a direct release-asset URL. It adds one base APK (`splits: false`); split APK sets, `.apks`/`.xapk` archives and non-APK release assets still require a hand-written catalog entry.
 - `apkm add` in non-TTY mode with multiple candidate assets requires `--asset '<glob>'` or `-y` (top-ranked asset); interactive selection needs a real TTY.
 - The generated catalog entry pins the signing certificate of the downloaded APK. If that differs from the installed app, `add` refuses unless `--force` is given, and later installs/upgrades fail with `SIGNATURE_MISMATCH` until the app is reinstalled with the new signer.

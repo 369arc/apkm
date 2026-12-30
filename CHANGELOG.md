@@ -5,6 +5,42 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- `apkm self-update [--check] [--force]`: updates the apkm binary itself from
+  the latest stable GitHub release of `369arc/apkm` (through the existing
+  GitHub API client, so `APKM_GITHUB_API` works for tests), with no root or
+  install backend required.
+  - Asset selection by architecture (`aarch64` → `apkm-*-aarch64-linux-android`;
+    `SHA256SUMS` excluded); a missing asset error lists the release assets.
+  - Numeric version comparison: newer release installs; equal version reports
+    `apkm <version> is up to date`; an older release reports
+    `installed apkm <version> is newer than the latest release <tag>; nothing
+    to do`. `--force` replaces on equal versions and downgrades with a warning.
+    `--check` only fetches the release and prints the status, downloading and
+    changing nothing.
+  - Download via `http::download` (GitHub allowlist, redirect validation,
+    progress, temp file in the cache); integrity from the release
+    `sha256:<hex>` digest (strict), falling back to the release's `SHA256SUMS`
+    asset when the digest is absent/unsupported; refuses when neither exists or
+    the digest differs; size is checked as usual.
+  - Pre-replace sanity: the downloaded binary is chmod 755 and run with
+    `--version`, and must report `apkm <release-version>`.
+  - Backup of the current binary at `<data>/backups/self/apkm-<current-version>`
+    (mode 755) and atomic replacement via `.<name>.new.<pid>` in the target
+    directory + `fs::rename`; the backup is created only after verification.
+    Unwritable target/directory fails with `cannot replace <path>: permission
+    denied ...; update manually by copying <asset> to <path>`.
+  - Plain non-TTY output, `-q` shows only errors and the final
+    `Updated apkm <old> → <new>` plus the backup path; no confirmation prompt.
+  - `apkm doctor` gained a non-critical `self-update` check for target
+    writability. Test-only seam: `APKM_SELF_EXE` overrides the target path in
+    hermetic tests.
+- Test suite now 258 tests (161 unit + 97 integration, including 14 new
+  `self-update` integration tests).
+
 ## [0.2.2] - 2026-12-30
 
 ### Fixed

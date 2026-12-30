@@ -132,6 +132,15 @@ pub enum Cmd {
     },
     /// Check environment, tools, device access, backend and GitHub connectivity
     Doctor,
+    /// Update apkm itself from the latest GitHub release
+    SelfUpdate {
+        /// Only check whether an update is available; do not download or replace
+        #[arg(long)]
+        check: bool,
+        /// Replace the binary even if the latest release is not newer
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -149,6 +158,7 @@ pub enum RepoCmd {
 pub fn is_mutating(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Update => true,
+        Cmd::SelfUpdate { check, .. } => !check,
         Cmd::Upgrade { dry_run, .. } => !dry_run,
         Cmd::Install { .. }
         | Cmd::Remove { .. }
@@ -192,5 +202,8 @@ mod tests {
         assert!(!is_mutating(&parse(&["list"])));
         assert!(!is_mutating(&parse(&["info", "foo"])));
         assert!(!is_mutating(&parse(&["doctor"])));
+        assert!(is_mutating(&parse(&["self-update"])));
+        assert!(is_mutating(&parse(&["self-update", "--force"])));
+        assert!(!is_mutating(&parse(&["self-update", "--check"])));
     }
 }

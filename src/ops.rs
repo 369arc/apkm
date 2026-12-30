@@ -2910,6 +2910,26 @@ pub fn cmd_doctor(ctx: &mut Ctx) -> Result<u8> {
         false,
     );
 
+    // 1b. Self-update target (non-critical: only `apkm self-update` needs it).
+    match crate::selfupdate::target_path() {
+        Ok(path) => {
+            let writable = crate::selfupdate::target_writable(&path);
+            let detail = if writable {
+                format!("{} (writable)", path.display())
+            } else {
+                format!(
+                    "{} (not writable; `apkm self-update` will ask for a manual copy)",
+                    path.display()
+                )
+            };
+            dline(&mut ctx.ui, writable, "self-update", &detail, false);
+        }
+        Err(e) => {
+            let detail = brief(&ctx.redact(&format!("{:#}", e)), 160);
+            dline(&mut ctx.ui, false, "self-update", &detail, false);
+        }
+    }
+
     // 2. aapt2.
     match ctx.aapt2() {
         None => {

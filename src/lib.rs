@@ -16,6 +16,7 @@ pub mod model;
 pub mod ops;
 pub mod policy;
 pub mod proc;
+pub mod selfupdate;
 pub mod signing;
 pub mod state;
 pub mod ui;

@@ -236,6 +236,53 @@ fn pick_from_list(releases: Vec<Release>, channel: Channel) -> Option<Release> {
     })
 }
 
+/// Fetch the latest stable (non-prerelease, non-draft) release of `repo`.
+///
+/// Uses `/releases/latest`; a 404 falls back to the releases list and picks
+/// the first stable non-draft release (mirrors the catalog refresh path).
+pub fn fetch_latest_release(ctx: &Ctx, repo: &str) -> Result<Release> {
+    let path = format!("/repos/{}/releases/latest", repo);
+    let resp = api_get_retry(ctx, &path, None)?;
+    match resp.status {
+        200 => {
+            let release =
+                parse_release(&resp.body).with_context(|| format!("parse release for {}", repo))?;
+            ctx.log(&format!("github: {} latest -> {}", repo, release.tag_name));
+            Ok(release)
+        }
+        404 => {
+            let list_path = format!("/repos/{}/releases?per_page=20", repo);
+            let lresp = api_get_retry(ctx, &list_path, None)?;
+            match lresp.status {
+                200 => {
+                    let items = parse_release_list(&lresp.body)
+                        .with_context(|| format!("parse release list for {}", repo))?;
+                    pick_from_list(items, Channel::Stable).ok_or_else(|| {
+                        anyhow!(
+                            "no stable non-draft release found for {} (no matching release)",
+                            repo
+                        )
+                    })
+                }
+                404 => Err(anyhow!(
+                    "repository '{}' not found on GitHub (HTTP 404)",
+                    repo
+                )),
+                _ => Err(api_error(
+                    ctx,
+                    &lresp,
+                    &format!("list releases of {}", repo),
+                )),
+            }
+        }
+        _ => Err(api_error(
+            ctx,
+            &resp,
+            &format!("fetch latest release of {}", repo),
+        )),
+    }
+}
+
 /// Fetch release data for `app`, honouring ETag/304 from `cached`.
 pub fn fetch_release(ctx: &Ctx, app: &App, cached: Option<&CachedRepo>) -> Result<RefreshOutcome> {
     let repo = app.repo.as_str();

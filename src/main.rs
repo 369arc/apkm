@@ -7,6 +7,7 @@ use apkm::config::Config;
 use apkm::context::{Ctx, Env};
 use apkm::lock::FileLock;
 use apkm::ops;
+use apkm::selfupdate;
 use apkm::ui::{self, Ui};
 
 fn main() -> ExitCode {
@@ -95,5 +96,6 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             cmd: RepoCmd::Remove { name },
         } => ops::cmd_repo_remove(&mut ctx, &name),
         Cmd::Doctor => ops::cmd_doctor(&mut ctx),
+        Cmd::SelfUpdate { check, force } => selfupdate::cmd_self_update(&mut ctx, check, force),
     }
 }
